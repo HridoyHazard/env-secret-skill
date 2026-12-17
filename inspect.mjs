@@ -173,11 +173,17 @@ const checkWouldPass =
   files.every((file) => file.ignored);
 if (!checkWouldPass) warnings.push("env-secret check would fail with the current state.");
 
+// Presence only. The value is never read into the report.
+const passwordEnvSet =
+  typeof process.env.ENV_SECRET_PASSWORD === "string" &&
+  process.env.ENV_SECRET_PASSWORD.length > 0;
+
 const report = {
   cwd: dir,
   node: process.versions.node,
   nodeOk: nodeMajor >= 20,
   packageManager,
+  passwordEnvSet,
   envSecret: {
     declaredInPackageJson,
     installed: Boolean(installedVersion),

@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SENTINEL = "FAKE_SENTINEL_VALUE_DO_NOT_LEAK";
+const PASSWORD_SENTINEL = "FAKE_ENV_SECRET_PASSWORD_SENTINEL_XYZ";
 const inspectPath = join(dirname(fileURLToPath(import.meta.url)), "inspect.mjs");
 const dir = await mkdtemp(join(tmpdir(), "env-encryption-selftest-"));
 
@@ -26,11 +27,25 @@ try {
   const git = spawnSync("git", ["init", "-q"], { cwd: dir });
   assert.equal(git.status, 0, "git init failed; selftest needs Git");
 
-  const run = spawnSync(process.execPath, [inspectPath], { cwd: dir, encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
-  assert.ok(!run.stdout.includes(SENTINEL), "inspect leaked plaintext into stdout");
+  const withoutEnv = spawnSync(process.execPath, [inspectPath], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ENV_SECRET_PASSWORD: "" },
+  });
+  assert.equal(withoutEnv.status, 0, withoutEnv.stderr);
+  assert.ok(!withoutEnv.stdout.includes(SENTINEL), "inspect leaked plaintext into stdout");
 
-  const report = JSON.parse(run.stdout);
+  const withEnv = spawnSync(process.execPath, [inspectPath], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ENV_SECRET_PASSWORD: PASSWORD_SENTINEL },
+  });
+  assert.equal(withEnv.status, 0, withEnv.stderr);
+  assert.equal(JSON.parse(withEnv.stdout).passwordEnvSet, true);
+  assert.ok(!withEnv.stdout.includes(PASSWORD_SENTINEL), "inspect leaked password env value");
+
+  const report = JSON.parse(withoutEnv.stdout);
+  assert.equal(report.passwordEnvSet, false);
   const env = report.files.find((file) => file.name === ".env");
   assert.equal(env.plain.exists, true);
   assert.equal(env.encrypted.format, "v2");
