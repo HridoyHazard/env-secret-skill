@@ -1,6 +1,6 @@
 # Portability guide
 
-`env-encryption` is plain Markdown plus Node.js scripts. It is not tied to OpenCode or any model vendor. Any agent that supports the Agent Skills open standard (`SKILL.md` frontmatter) and can run shell commands can use the full workflow. Chat-only models can follow it in manual mode.
+`env-encryption` is plain Markdown plus Node.js scripts. It is not tied to OpenCode or any model vendor. Any agent that supports the Agent Skills open standard (`SKILL.md` frontmatter) and can run shell commands can use the full workflow: automated when `ENV_SECRET_PASSWORD` is set in its environment, manual otherwise. Chat-only models can follow it in manual mode.
 
 ## Skill directories
 
@@ -93,6 +93,16 @@ Never read, print, or commit plaintext `.env` files.
 
 Install the skill into the matching project path first (for example `.claude/skills/env-encryption/` for Claude Code, `.opencode/skills/env-encryption/` for OpenCode, `.agents/skills/env-encryption/` for Codex/Cursor).
 
+## Automatic mode
+
+When `ENV_SECRET_PASSWORD` is set in the environment the agent shell inherits (your terminal environment, harness environment, or CI secret), the agent runs from the project root:
+
+```bash
+node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
+```
+
+The helper reads the password only from `ENV_SECRET_PASSWORD`, uses the project-local `env-secret` package's official API for all encryption, decryption, and recovery, writes outputs atomically, never prints secrets, and saves recovery codes to gitignored `.env-secret-recovery.json` (back it up). `--overwrite` is passed only after you explicitly approve. When `ENV_SECRET_PASSWORD` is unset or empty, the agent falls back to manual mode below. Chat-only surfaces always use manual mode.
+
 ## Manual mode for chat-only models
 
 ChatGPT web, Claude web/mobile, and similar surfaces cannot read your filesystem or run commands. Attach `SKILL.md` (and `REFERENCE.md` if the tool accepts multiple files) and send:
@@ -108,14 +118,16 @@ You run `lock`, `unlock`, and `forget` in your own terminal at the project root.
 
 ## Requirements
 
-- Node.js 20 or newer for `inspect.mjs` and the `env-secret` CLI.
+- Node.js 20 or newer for `inspect.mjs`, `auto.mjs`, and the `env-secret` CLI.
 - Git for the ignore/tracking safety checks.
-- A real interactive terminal for `lock`, `unlock`, and `forget`.
-- For full automation: an agent with shell and file access. Chat-only tools can only guide.
+- Manual mode: a real interactive terminal for `lock`, `unlock`, and `forget` (the agent hands these commands to you).
+- Automatic mode: an agent with shell and file access, `env-secret` installed in the project (the agent handles install), and `ENV_SECRET_PASSWORD` set in your environment or CI secret and visible to the agent shell. `auto.mjs` saves recovery codes to gitignored `.env-secret-recovery.json`; back it up. Never paste the env var value or recovery codes into chat.
+- Chat-only tools can only guide.
 
 ## What "works everywhere" means
 
 - The instructions, frontmatter, and scripts are portable across the Agent Skills format and across model vendors.
 - Discovery is per tool: each harness reads its own skill directory from the table above.
-- Local execution is per tool: coding agents and desktop apps with shell access can run the workflow; web chat surfaces cannot and use manual mode.
+- Local execution is per tool: coding agents and desktop apps with shell access can run automated or manual mode; web chat surfaces cannot and use manual mode.
+- Automation availability depends on `ENV_SECRET_PASSWORD` reaching the agent shell; the skill uses no vendor-specific keychain or config.
 - The encryption itself is always `env-secret`, whichever model or harness drives it.
