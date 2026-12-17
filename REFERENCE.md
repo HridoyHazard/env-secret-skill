@@ -51,7 +51,7 @@ Echo is masked by a `_writeToOutput` override that writes the real text only whe
 - `unlock` prompts `Enter password:` (displays).
 - `forget` first prompts internally with `Enter recovery code:`, which does **not** match `/password/i`, so the prompt is replaced by a bare `*`. Typing the code works; the next prompts (`Enter new password:`, `Confirm new password:`) display normally.
 
-Because of the TTY requirement and recovery-code output, the agent must never run the interactive commands itself; it runs `auto.mjs` when `ENV_SECRET_PASSWORD` is set or hands the commands to the human.
+Because of the TTY requirement and recovery-code output, the agent must never run the interactive commands itself; it runs `auto.mjs` when `ENV_SECRET_PASSWORD` is set or hands the commands to the human. If the user cannot use a real terminal, the agent tells them to set `ENV_SECRET_PASSWORD` in the environment it inherits and start a new agent session so automated mode can run without a TTY.
 
 ## Source-verified behaviors and quirks
 
@@ -101,7 +101,7 @@ All cryptography, format parsing, and recovery handling stay inside the official
 
 ## Automation helper (auto.mjs)
 
-`auto.mjs` lives beside `SKILL.md`. It runs only when `ENV_SECRET_PASSWORD` is set (preflight `passwordEnvSet: true`) and replaces the interactive CLI for `lock`, `unlock`, and `recover`. It never prompts and never calls the CLI. When the variable is missing or empty, the skill falls back to manual CLI handoff.
+`auto.mjs` lives beside `SKILL.md`. It runs only when `ENV_SECRET_PASSWORD` is set (preflight `passwordEnvSet: true`) and replaces the interactive CLI for `lock`, `unlock`, and `recover`. It never prompts and never calls the CLI. When the variable is missing or empty, the skill falls back to manual CLI handoff and tells the user how to enable automatic mode instead: set `ENV_SECRET_PASSWORD` in the environment the agent inherits and start a new agent session.
 
 ### Invocation and inputs
 

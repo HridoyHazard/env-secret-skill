@@ -10,8 +10,8 @@ Use the official `env-secret` npm package for every encryption operation. Never 
 ## Ground rules
 
 1. **Never read or print env file contents.** Do not `cat`, `Get-Content`, `type`, diff, or attach `.env`, `.env.local`, `.env.*`, or `.secret` files. Never read, print, or attach `.env-secret-recovery.json` either. Only `inspect.mjs`, `auto.mjs`, and the official `env-secret` package internals may read env or secret files, and none of the scripts print their contents.
-2. **Never run interactive `env-secret lock`, `unlock`, or `forget` yourself.** They require a real TTY for a hidden password prompt and fail otherwise; `lock` also prints recovery codes. When preflight `passwordEnvSet` is true, run `auto.mjs` as described below; when it is false, hand the exact interactive command to the user and wait. Never ask for the password in chat and never set or pass a secret value yourself.
-3. **Never print, capture, echo, or store passwords or recovery codes.** Only `auto.mjs` reads `ENV_SECRET_PASSWORD` and writes recovery codes to `.env-secret-recovery.json`; report the recovery file path only. Do not redirect, tee, or log the output of interactive commands.
+2. **Never run interactive `env-secret lock`, `unlock`, or `forget` yourself.** They require a real TTY for a hidden password prompt and fail otherwise; `lock` also prints recovery codes. When preflight `passwordEnvSet` is true, run `auto.mjs` as described below; when it is false, hand the exact interactive command to the user and wait. If the user cannot use a real terminal, tell them to set `ENV_SECRET_PASSWORD` in the environment this agent inherits (shell profile, system environment, or CI secret) and start a new agent session, then ask again; automated mode will run `auto.mjs` with no TTY. Never ask for the password in chat and never set or pass a secret value yourself.
+3. **Never print, capture, echo, or store passwords or recovery codes.** Only `auto.mjs` reads the `ENV_SECRET_PASSWORD` value (the preflight only checks whether it is set) and writes recovery codes to `.env-secret-recovery.json`; report the recovery file path only. Do not redirect, tee, or log the output of interactive commands.
 4. **Never overwrite without consent.** `unlock` overwrites existing plaintext; `lock` replaces existing `.secret` files and rotates recovery codes. `auto.mjs` requires `--overwrite` for existing `.secret` files or `.env-secret-recovery.json` (lock), existing plaintext at unlock, and always for `recover`. Get explicit user approval before passing `--overwrite`.
 5. **Never delete or rename plaintext env files automatically.** `lock` leaves them in place; that is expected.
 6. **Never change Git history, stage, commit, or hand-edit `.gitignore` without approval.** `env-secret init` and `auto.mjs` may append only the exact documented `.gitignore` lines; never stage or commit `.env-secret-recovery.json`. Report suggested Git commands instead.
@@ -102,7 +102,7 @@ Trigger phrases: "encrypt my environment files", "lock my .env", "secure my envi
       ```bash
       <cli> lock
       ```
-      Include: enter the password twice; save the three shown recovery codes in a password manager before closing the terminal; do not paste them here; tell me when it finished. Do not capture, redirect, tee, or log its output. Wait for explicit user confirmation. Optionally mention that setting `ENV_SECRET_PASSWORD` in their own environment enables automated mode next time.
+      Include: enter the password twice; save the three shown recovery codes in a password manager before closing the terminal; do not paste them here; tell me when it finished. Do not capture, redirect, tee, or log its output. Wait for explicit user confirmation. If the user cannot run an interactive terminal, tell them to set `ENV_SECRET_PASSWORD` in the environment this agent inherits (shell profile, system environment, or CI secret) and start a new agent session, then ask again; automated mode will run `auto.mjs` with no TTY. Never treat the TTY requirement as a dead end, and never ask them to paste the password here.
 11. Verify with a fresh preflight and `<cli> check` (both modes):
     - `check` exits 0 and prints `Environment configuration check passed`.
     - For each plaintext that existed before, the matching `.secret` now exists, `format` is `v2`, `recoverySlots` is 3, and size is greater than 0.
@@ -138,7 +138,7 @@ Trigger phrases: "decrypt my environment files", "unlock my environment configur
      ```bash
      <cli> unlock
      ```
-     Enter the main password once; do not paste it here; tell me when it finished. Wait for explicit user confirmation.
+     Enter the main password once; do not paste it here; tell me when it finished. Wait for explicit user confirmation. If the user cannot use a real terminal, tell them that setting `ENV_SECRET_PASSWORD` in the agent environment and starting a new agent session enables automated `unlock` without a TTY.
 6. If either mode reports `Invalid password or corrupted secret file.`, nothing was written (the helper decrypts everything in memory before writing). Ask the user to recheck the password; if lost, go to the recovery workflow.
 7. Verify with fresh preflight and `<cli> check`:
    - Matching plaintext now exists for each restored `.secret`.
@@ -164,7 +164,7 @@ Trigger: "I forgot the env password", "reset env encryption password", "recover 
      <cli> forget
      ```
      It asks for one recovery code, then a new password twice, and prints three new recovery codes. Old recovery codes are revoked. Tell the user to save the new codes.
-     Quirk: the recovery-code prompt is masked and appears only as `*` instead of "Enter recovery code:". Tell the user to type or paste the recovery code at that `*` prompt and press Enter. The new-password prompts display normally.
+     Quirk: the recovery-code prompt is masked and appears only as `*` instead of "Enter recovery code:". Tell the user to type or paste the recovery code at that `*` prompt and press Enter. The new-password prompts display normally. If the user cannot use a real terminal and has a backed-up `.env-secret-recovery.json`, tell them that setting `ENV_SECRET_PASSWORD` in the agent environment and starting a new agent session enables automated `recover` without a TTY; otherwise explain that `forget` needs a real terminal.
 3. Verify with preflight (`format` v2, `recoverySlots` 3) and `<cli> check`. In automated mode, also remind the user that backing up the rotated `.env-secret-recovery.json` is their responsibility (do not read it).
 4. Note that the old password and old recovery codes no longer work, and that changing the password does not protect secrets exposed in an older Git revision; those values must be rotated at the source.
 
@@ -191,7 +191,7 @@ Stop on any failure; report the actual message; never continue as if it worked.
 
 | Message / situation | Meaning | Recovery |
 |---|---|---|
-| `A TTY is required to enter a password securely.` (exit 2) | `lock`, `unlock`, or `forget` ran without a real terminal. Never retry it from the agent shell. | Hand the command to the user to run in their own terminal. |
+| `A TTY is required to enter a password securely.` (exit 2) | `lock`, `unlock`, or `forget` ran without a real terminal. Never retry it from the agent shell. | Hand the command to the user to run in their own terminal, or tell them to set `ENV_SECRET_PASSWORD` in the agent environment and start a new agent session to use automated mode. |
 | `No .env or .env.local file found.` (exit 1) | Nothing to encrypt. | Create `.env` or `.env.local`, or explain only those are supported. |
 | `No .env.secret or .env.local.secret file found.` (exit 1) | Nothing to decrypt. | Run the lock workflow first. |
 | `Passwords do not match.` (exit 2) | Typo at the confirm prompt on `lock`/`forget`. Nothing was written. | Re-run the handoff command. |
@@ -200,7 +200,7 @@ Stop on any failure; report the actual message; never continue as if it worked.
 | `Invalid password or corrupted secret file.` (exit 1) | Wrong password, wrong recovery code, or tampered/corrupt `.secret`. Nothing was written (the helper decrypts everything in memory first). | Recheck the password. If certain it is right, restore a trusted `.secret` from Git/backup and retry; if the password is lost, use the recovery workflow. Never hand-edit `.secret`. |
 | `Unable to safely write output file.` (exit 1) | Atomic write failed (permissions, disk). | Fix disk/permissions and retry. Atomic writes mean no partial output. |
 | `Encrypted environment file not found.` (exit 1) | `forget` found no `.secret`. | Run lock first, or restore the `.secret` files. |
-| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | The user must set it in their own environment or CI secret and restart the agent shell; never ask for the value. Or use the manual handoff. |
+| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | The user must set it in their own environment or CI secret and start a new agent session so the shell inherits it; never ask for the value. Or use the manual handoff. |
 | `env-secret is not installed in this project. Install it first (for example: npm install --save-dev env-secret).` (exit 1) | `auto.mjs` could not resolve the project-local package. | Install it with the package manager table, then retry. |
 | `Existing ... would be replaced. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs lock` found existing `.secret` file(s) or `.env-secret-recovery.json`. Nothing was written. | Ask for explicit approval (replacement rotates recovery codes), then re-run with `--overwrite`; otherwise use the manual handoff. Never pass the flag unilaterally. |
 | `Existing ... would be overwritten. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs unlock` found existing plaintext file(s) at a restore target. Nothing was written. | Ask for explicit approval naming the files, then re-run with `--overwrite`; otherwise use the manual handoff. |

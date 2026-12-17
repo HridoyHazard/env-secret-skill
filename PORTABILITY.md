@@ -101,7 +101,7 @@ When `ENV_SECRET_PASSWORD` is set in the environment the agent shell inherits (y
 node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 ```
 
-The helper reads the password only from `ENV_SECRET_PASSWORD`, uses the project-local `env-secret` package's official API for all encryption, decryption, and recovery, writes outputs atomically, never prints secrets, and saves recovery codes to gitignored `.env-secret-recovery.json` (back it up). `--overwrite` is passed only after you explicitly approve. When `ENV_SECRET_PASSWORD` is unset or empty, the agent falls back to manual mode below. Chat-only surfaces always use manual mode.
+The helper reads the password only from `ENV_SECRET_PASSWORD`, uses the project-local `env-secret` package's official API for all encryption, decryption, and recovery, writes outputs atomically, never prints secrets, and saves recovery codes to gitignored `.env-secret-recovery.json` (back it up). `--overwrite` is passed only after you explicitly approve. When `ENV_SECRET_PASSWORD` is unset or empty, the agent falls back to manual mode below and tells you how to enable automatic mode instead if you have no terminal: set `ENV_SECRET_PASSWORD` in the environment the agent inherits and start a new agent session. Chat-only surfaces always use manual mode.
 
 ## Manual mode for chat-only models
 
@@ -121,7 +121,7 @@ You run `lock`, `unlock`, and `forget` in your own terminal at the project root.
 - Node.js 20 or newer for `inspect.mjs`, `auto.mjs`, and the `env-secret` CLI.
 - Git for the ignore/tracking safety checks.
 - Manual mode: a real interactive terminal for `lock`, `unlock`, and `forget` (the agent hands these commands to you).
-- Automatic mode: an agent with shell and file access, `env-secret` installed in the project (the agent handles install), and `ENV_SECRET_PASSWORD` set in your environment or CI secret and visible to the agent shell. `auto.mjs` saves recovery codes to gitignored `.env-secret-recovery.json`; back it up. Never paste the env var value or recovery codes into chat.
+- Automatic mode: an agent with shell and file access, `env-secret` installed in the project (the agent handles install), and `ENV_SECRET_PASSWORD` set in your environment or CI secret and visible to the agent shell (restart the agent after setting it). `auto.mjs` saves recovery codes to gitignored `.env-secret-recovery.json`; back it up. Never paste the env var value or recovery codes into chat.
 - Chat-only tools can only guide.
 
 ## What "works everywhere" means

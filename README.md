@@ -46,7 +46,7 @@ You ask your AI agent to lock, unlock, or check your env files. The skill tells 
 3. Prepare `.gitignore` and flag risks such as tracked plaintext, ignored `.secret` files, existing `.secret` files, and unsupported `.env.*` variants.
 4. Lock, unlock, or recover:
    - **Automatic mode** — when `ENV_SECRET_PASSWORD` is set in the environment the agent inherits, the agent runs the bundled non-interactive helper, `node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]`. The helper uses the official `env-secret` programmatic API, writes `.secret`, restored plaintext, and recovery-file outputs atomically (while appending `.gitignore` with a plain write), and saves the three recovery codes to a gitignored `.env-secret-recovery.json` that you must back up and the agent never reads.
-   - **Manual mode** — when the variable is unset or empty, the agent hands you the exact interactive `env-secret` command to run in your own terminal, because `lock`, `unlock`, and `forget` require a real TTY for password prompts and (for `lock`) print recovery codes.
+   - **Manual mode** — when the variable is unset or empty, the agent hands you the exact interactive `env-secret` command to run in your own terminal, because `lock`, `unlock`, and `forget` require a real TTY for password prompts and (for `lock`) print recovery codes. If you cannot use a real terminal, set `ENV_SECRET_PASSWORD` in the environment the agent inherits and start a new agent session; automatic mode then runs without a TTY.
 5. Verify the result with `node inspect.mjs` and `env-secret check`.
 6. Report exactly what happened and the Git commands you may want to run next.
 
@@ -75,7 +75,7 @@ Automatic mode lets the agent lock, unlock, and recover env files itself, withou
 
 ### Enable and disable
 
-- Set `ENV_SECRET_PASSWORD` in the environment the agent inherits — your shell profile, harness environment, or CI secret — before starting the agent in the project. Automatic mode is available only when the preflight reports `passwordEnvSet: true`.
+- Set `ENV_SECRET_PASSWORD` in the environment the agent inherits — your shell profile, harness environment, or CI secret — before starting the agent in the project. Restart the agent after changing it so new sessions inherit the value. Automatic mode is available only when the preflight reports `passwordEnvSet: true`.
 - Unset it or set it to an empty string to fall back to manual mode. Nothing else changes.
 - The value is inherited by the agent shell; the agent never prints it. It is visible to same-user processes, child processes, and CI runners or logs that expose environment variables.
 - Never paste the value into chat, an issue, or a commit. For CI and shared agent sessions, use the platform's secret store.
@@ -361,6 +361,8 @@ Example conversation (automatic mode):
 > ```
 
 ### Manual mode (`ENV_SECRET_PASSWORD` not set)
+
+If you cannot run interactive commands in a real terminal, set `ENV_SECRET_PASSWORD` in the environment the agent inherits (shell profile, system environment, or CI secret), restart the agent, and ask again. The preflight will report `passwordEnvSet: true` and the agent will lock without a TTY.
 
 1. Open a terminal in your **project root** (the folder containing `.env`).
 2. Start your agent (Claude Code, OpenCode, Codex, Cursor, etc.) in that folder.
@@ -680,8 +682,8 @@ git commit -m "Add encrypted environment configuration"
 
 | Symptom / message | Meaning | Fix |
 |---|---|---|
-| `A TTY is required to enter a password securely.` (exit 2) | Manual-mode `lock`, `unlock`, or `forget` ran without a real terminal. | Run the command yourself in an interactive terminal, not through the agent shell, or enable automatic mode. |
-| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | Set it in your own environment or CI secret and restart the agent shell; never paste the value into chat. Or use manual mode. |
+| `A TTY is required to enter a password securely.` (exit 2) | Manual-mode `lock`, `unlock`, or `forget` ran without a real terminal. | Run the command yourself in an interactive terminal, not through the agent shell. If you have no terminal, set `ENV_SECRET_PASSWORD` in the agent's environment and start a new agent session, then use automatic mode. |
+| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | Set it in your own environment or CI secret and start a new agent session so the shell inherits it; never paste the value into chat. Or use manual mode. |
 | `env-secret is not installed in this project. Install it first (for example: npm install --save-dev env-secret).` (exit 1) | `auto.mjs` could not resolve the project-local package. | Install it with the package-manager table, then retry. |
 | `No .env or .env.local file found.` (exit 1) | Nothing to encrypt. | Create `.env` or `.env.local`; other variants are unsupported. |
 | `No .env.secret or .env.local.secret file found.` (exit 1) | Nothing to decrypt or recover. | Run the lock workflow first. |
