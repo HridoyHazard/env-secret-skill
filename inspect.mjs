@@ -1,0 +1,200 @@
+#!/usr/bin/env node
+// Read-only preflight for the env-encryption skill.
+// Reads file metadata, .gitignore lines, and ENVHIDE header/slot keys only.
+// It never prints or returns the contents of .env or .secret files.
+import { readFile, readdir, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { cwd, stdin } from "node:process";
+
+const ENV_FILES = [".env", ".env.local"];
+const SECRET_FILES = ENV_FILES.map((name) => `${name}.secret`);
+const KNOWN = new Set([...ENV_FILES, ...SECRET_FILES]);
+const TEMPLATE = /\.(example|sample|template|dist)$/i;
+const PM_LOCKS = [
+  ["pnpm-lock.yaml", "pnpm"],
+  ["yarn.lock", "yarn"],
+  ["bun.lockb", "bun"],
+  ["bun.lock", "bun"],
+  ["package-lock.json", "npm"],
+];
+
+const dir = cwd();
+
+async function statOrNull(path) {
+  try {
+    const info = await stat(path);
+    return info.isFile() ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+function git(args) {
+  try {
+    return execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+const isRepo = git(["rev-parse", "--is-inside-work-tree"]) === "true";
+const isIgnored = (name) => isRepo && git(["check-ignore", "-q", "--", name]) !== null;
+const isTracked = (name) => isRepo && git(["ls-files", "--error-unmatch", "--", name]) !== null;
+
+async function plainMeta(path) {
+  const info = await statOrNull(path);
+  if (!info) return { exists: false };
+  return { exists: true, bytes: info.size, mtime: info.mtime.toISOString() };
+}
+
+async function secretMeta(path) {
+  const info = await statOrNull(path);
+  if (!info) return { exists: false };
+  let format = "unrecognized";
+  let recoverySlots = 0;
+  try {
+    // Ciphertext only. A mislabeled plaintext file is parsed for a header and
+    // then discarded; nothing read here is ever emitted.
+    const text = await readFile(path, "utf8");
+    const header = text.split(/\r?\n/, 1)[0];
+    if (/^ENVHIDE:v[12]$/.test(header)) {
+      format = header.slice(-2);
+      recoverySlots = (text.match(/^slot\d+Data=/gm) ?? []).length;
+    }
+  } catch {
+    format = "unreadable";
+  }
+  return { exists: true, bytes: info.size, mtime: info.mtime.toISOString(), format, recoverySlots };
+}
+
+let gitignoreLines = [];
+try {
+  gitignoreLines = (await readFile(join(dir, ".gitignore"), "utf8"))
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+} catch {
+  // no .gitignore
+}
+
+const hasExactIgnore = (name) => gitignoreLines.includes(name);
+
+let pkg = {};
+try {
+  pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
+} catch {
+  // no package.json
+}
+
+const declaredInPackageJson = Boolean(
+  pkg.dependencies?.["env-secret"] ?? pkg.devDependencies?.["env-secret"],
+);
+
+let installedVersion = null;
+try {
+  installedVersion = JSON.parse(
+    await readFile(join(dir, "node_modules", "env-secret", "package.json"), "utf8"),
+  ).version;
+} catch {
+  // not installed locally
+}
+
+let packageManager = "npm";
+for (const [lock, pm] of PM_LOCKS) {
+  if (await statOrNull(join(dir, lock))) {
+    packageManager = pm;
+    break;
+  }
+}
+
+const files = [];
+for (const name of ENV_FILES) {
+  files.push({
+    name,
+    secret: `${name}.secret`,
+    plain: await plainMeta(join(dir, name)),
+    encrypted: await secretMeta(join(dir, `${name}.secret`)),
+    ignored: isIgnored(name),
+    tracked: isTracked(name),
+    secretIgnored: isIgnored(`${name}.secret`),
+    secretTracked: isTracked(`${name}.secret`),
+  });
+}
+
+const unsupported = [];
+try {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !/^\.env(\.|$)/.test(entry.name) || KNOWN.has(entry.name)) continue;
+    const info = await statOrNull(join(dir, entry.name));
+    if (!info) continue;
+    const isSecret = entry.name.endsWith(".secret");
+    unsupported.push({
+      name: entry.name,
+      bytes: info.size,
+      kind: isSecret ? "secret" : "plaintext",
+      likelySecret: !isSecret && !TEMPLATE.test(entry.name) && info.size > 0,
+    });
+  }
+} catch {
+  // unreadable directory
+}
+
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+const warnings = [];
+
+if (nodeMajor < 20) warnings.push("Node.js 20 or later is required by env-secret.");
+if (!installedVersion) warnings.push("env-secret is not installed in this project.");
+if (!isRepo) warnings.push("Not a Git repository; encrypted files cannot be version-controlled here.");
+for (const file of files) {
+  if (file.plain.exists && file.tracked) {
+    warnings.push(`${file.name} is tracked by Git. Remove it from the index and rotate its secrets.`);
+  }
+  if (file.encrypted.exists && file.secretIgnored) {
+    warnings.push(`${file.secret} is ignored by .gitignore and cannot be committed without -f.`);
+  }
+  if (file.plain.exists && !file.ignored) {
+    warnings.push(`${file.name} is not ignored by Git.`);
+  }
+  if (file.encrypted.exists && file.encrypted.format === "unrecognized") {
+    warnings.push(`${file.secret} does not look like an ENVHIDE file.`);
+  }
+}
+if (unsupported.some((item) => item.likelySecret)) {
+  warnings.push("Plaintext .env variants exist that env-secret cannot encrypt.");
+}
+const checkWouldPass =
+  files.some((file) => file.encrypted.exists) &&
+  files.filter((file) => file.encrypted.exists).every((file) => file.encrypted.format !== "unrecognized") &&
+  files.every((file) => file.ignored);
+if (!checkWouldPass) warnings.push("env-secret check would fail with the current state.");
+
+const report = {
+  cwd: dir,
+  node: process.versions.node,
+  nodeOk: nodeMajor >= 20,
+  packageManager,
+  envSecret: {
+    declaredInPackageJson,
+    installed: Boolean(installedVersion),
+    version: installedVersion,
+  },
+  git: { isRepo },
+  files,
+  unsupported,
+  gitignore: {
+    exists: gitignoreLines.length > 0,
+    hasEnv: hasExactIgnore(".env"),
+    hasEnvLocal: hasExactIgnore(".env.local"),
+    secretsIgnored: files.some((file) => file.secretIgnored),
+  },
+  agentTty: Boolean(stdin.isTTY),
+  checkWouldPass,
+  warnings,
+};
+
+process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
