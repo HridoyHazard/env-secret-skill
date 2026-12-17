@@ -97,7 +97,7 @@ Verified against `dist/index.d.ts` and `dist/core/*.d.ts` in `env-secret@1.0.1`.
 
 Errors: `EnvHideError` is the base class with `readonly exitCode: number` (constructor default 1); `DecryptionError extends EnvHideError` is thrown for an invalid password or untrusted encrypted file. The package also exports `serializeEncryptedEnv`, `createRecoveryVault`, `recoverPassword`, `FORMAT_HEADER`, and the `EncryptedEnv` type; `auto.mjs` does not use them.
 
-All cryptography, format parsing, and recovery handling stay inside the official package. `auto.mjs` adds orchestration only: file selection, approval gates, atomic writes, `.gitignore` lines, and the plaintext recovery file.
+All cryptography, format parsing, and recovery handling stay inside the official package. `auto.mjs` adds orchestration only: file selection, approval gates, atomic staged writes for `.secret`/plaintext/recovery outputs, a plain `.gitignore` append, and the plaintext recovery file.
 
 ## Automation helper (auto.mjs)
 
@@ -110,12 +110,13 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 ```
 
 - Run from the target project root; the helper uses `process.cwd()` as the project root.
-- Requires Node.js 20 or newer (checked before anything else; otherwise exit 1).
+- Requires Node.js 20 or newer. Arguments are validated first; the Node.js check runs before any password, package, or file work (failure exits 1, while invalid arguments still exit 2).
 - Resolves the project-local package with `createRequire(join(root, "package.json"))`, `require.resolve("env-secret")`, and a dynamic `import()` of the resolved entry. It never resolves `env-secret` from the skill folder.
 - Password comes only from `process.env.ENV_SECRET_PASSWORD`. Missing or empty (non-string or zero-length) exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` before any file is touched. There is no password argument and no prompt.
 - Arguments must be exactly one of `lock`, `unlock`, `recover`, optionally followed by `--overwrite`. Anything else exits 2 with `Error: Usage: node auto.mjs <lock|unlock|recover> [--overwrite]`.
 - Uses only the official programmatic API exports listed above.
-- Writes only through staged temp files in the target directory (`.{24 hex}.env-secret.tmp`, mode `0600`), fsync, then rename. On failure it removes staged temps and exits 1 with `Error: Unable to safely write output file.` Windows mode bits are nominal.
+- Writes `.secret`, restored plaintext, and `.env-secret-recovery.json` only through staged temp files in the target directory (`.{24 hex}.env-secret.tmp`, mode `0600`), fsync, then rename. On failure it removes staged temps and exits 1 with `Error: Unable to safely write output file.` Windows mode bits are nominal.
+- `.gitignore` is not staged: `ensureIgnoreLines` appends missing lines with a plain `writeFile` (mode `0644` when creating the file; no fsync or rename). A failure there surfaces the raw filesystem error via `Error: <message>` with exit 1, not `Unable to safely write output file.`
 - Appends only missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json` (trimmed line comparison; existing content is preserved; the file is created if absent).
 
 ### Recovery file
@@ -153,7 +154,7 @@ Success messages go to stdout; errors go to stderr as `Error: <message>`.
 | `unlock` | `Restored .env (<bytes> bytes)` per restored file. |
 | `recover` | `Rotated .env.secret (v2, 3 recovery slots, <bytes> bytes)` per file, then the same recovery-file line as `lock`. |
 
-The helper prints metadata only: file names, formats, slot counts, byte sizes, and the recovery-file path. It never prints env contents, the password, or any recovery code. Any failure prints only `Error: <message>`.
+The helper prints metadata only: file names, formats, slot counts, byte sizes, and the recovery-file path. It never prints env contents, the password, or any recovery code. A failure's own message goes only to stderr as `Error: <message>`, but `lock` and `unlock` write each per-file success line to stdout before the final `.gitignore` verification, so a late failure there can leave `Locked ...`/`Restored ...` lines on stdout; `recover` buffers its success lines until verification completes.
 
 ### Helper errors and exit codes
 
@@ -174,7 +175,7 @@ Every helper error is written to stderr as `Error: <message>`.
 | `<secret> has no recovery slots; recovery is impossible from it.` | 1 | First `.secret` does not have 3 recovery slots. |
 | `Encryption verification failed.` | 1 | Encrypt-then-decrypt self-check mismatch. |
 | `Verification failed for <file>.` | 1 | Re-read verification failed for a written `.secret`, plaintext, `.gitignore`, or `.env-secret-recovery.json`. |
-| `Unable to safely write output file.` | 1 | Atomic write failed. |
+| `Unable to safely write output file.` | 1 | Staged atomic write of `.secret`, restored plaintext, or the recovery file failed (permissions, disk, rename). |
 | `Invalid password or corrupted secret file.` | 1 | Package `DecryptionError` during `unlock`/`recover` (wrong password, wrong codes, corrupt `.secret`). Nothing written. |
 
 Errors raised by the package outside `AutoError` (such as `DecryptionError`) exit 1.
@@ -215,10 +216,10 @@ PASS auto: lock, unlock, recover; gates, rotation, no secret leaks
 - `selftest.mjs` verifies the inspector reports metadata, formats, recovery-slot counts, unsupported variants, and Git ignore state without emitting a seeded plaintext sentinel.
 - `auto-selftest.mjs` installs `env-secret@1.0.1` from npm into a throwaway temp project (needs npm and network), then drives `auto.mjs` with fake fixture values. It checks:
   - missing or empty `ENV_SECRET_PASSWORD` exits 2 without writing files; missing project-local `env-secret` exits 1 without writing files;
-  - `lock` gates on existing `.env-secret-recovery.json`, writes `v2` `.secret` files with 3 slots and mode `0600`, preserves existing `.gitignore` content while appending exact lines, leaves plaintext bytes and mtimes unchanged, ignores unsupported `.env.production`, and emits no fixture values, password, or recovery codes;
+  - `lock` gates on existing `.env-secret-recovery.json`, writes `v2` `.secret` files with 3 slots, checks mode `0600` on POSIX only (skipped on Windows), preserves existing `.gitignore` content while appending exact lines, leaves plaintext bytes and mtimes unchanged, ignores unsupported `.env.production`, and emits no fixture values, password, or recovery codes;
   - re-`lock` without `--overwrite` exits 1 and changes nothing; with `--overwrite` it replaces `.secret` files and rotates all recovery codes disjoint from the previous set;
   - `unlock` gates on existing plaintext, writes nothing on wrong password (`Invalid password or corrupted secret file.`), restores byte-identical plaintext and leaves `.secret` files unchanged, and leaks nothing;
-  - `recover` requires `--overwrite`, rejects a missing/invalid recovery file, decrypts with the old password, re-encrypts with the current `ENV_SECRET_PASSWORD`, rotates `.secret` files and the recovery file, revokes the old password and old codes for the new files, and leaks nothing.
+  - `recover` requires `--overwrite`, rejects a missing/invalid recovery file, decrypts with the old password, re-encrypts with the current `ENV_SECRET_PASSWORD`, rotates `.secret` files and the recovery file, rejects the old password, replaces all recovery codes, and leaks nothing.
 
 ### Manual CLI PTY test
 

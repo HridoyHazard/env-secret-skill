@@ -45,7 +45,7 @@ You ask your AI agent to lock, unlock, or check your env files. The skill tells 
 2. Install `env-secret` with the project's own package manager if needed.
 3. Prepare `.gitignore` and flag risks such as tracked plaintext, ignored `.secret` files, existing `.secret` files, and unsupported `.env.*` variants.
 4. Lock, unlock, or recover:
-   - **Automatic mode** — when `ENV_SECRET_PASSWORD` is set in the environment the agent inherits, the agent runs the bundled non-interactive helper, `node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]`. The helper uses the official `env-secret` programmatic API, writes files atomically, and saves the three recovery codes to a gitignored `.env-secret-recovery.json` that you must back up and the agent never reads.
+   - **Automatic mode** — when `ENV_SECRET_PASSWORD` is set in the environment the agent inherits, the agent runs the bundled non-interactive helper, `node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]`. The helper uses the official `env-secret` programmatic API, writes `.secret`, restored plaintext, and recovery-file outputs atomically (while appending `.gitignore` with a plain write), and saves the three recovery codes to a gitignored `.env-secret-recovery.json` that you must back up and the agent never reads.
    - **Manual mode** — when the variable is unset or empty, the agent hands you the exact interactive `env-secret` command to run in your own terminal, because `lock`, `unlock`, and `forget` require a real TTY for password prompts and (for `lock`) print recovery codes.
 5. Verify the result with `node inspect.mjs` and `env-secret check`.
 6. Report exactly what happened and the Git commands you may want to run next.
@@ -91,7 +91,7 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 - The helper resolves `env-secret` from the project (`createRequire` on the project's `package.json`), never from the skill folder, and uses only the package's official programmatic API for encryption, decryption, format parsing, and recovery slots. It never reimplements cryptography.
 - It requires Node.js 20 or newer and a project where `env-secret` is installed (`npm install --save-dev env-secret` or the matching package-manager command).
 - The password comes only from `ENV_SECRET_PASSWORD`. There is no password argument and no prompt. If the variable is missing or empty, the helper exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` and touches no files.
-- All writes are atomic (temp file in the same directory, mode `0600`, fsync, rename). Windows mode bits are nominal.
+- `.secret`, restored plaintext, and recovery-file writes are atomic (staged temp file in the target directory, mode `0600`, fsync, rename). `.gitignore` is appended with a plain `writeFile` instead (mode `0644` when created, no fsync or rename). Windows mode bits are nominal.
 - The helper appends only the missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json`; existing content is preserved.
 
 ### Recovery file
@@ -410,16 +410,16 @@ Example conversation (manual mode):
 > git commit -m "Add encrypted environment configuration"
 > ```
 
-If your project uses pnpm, Yarn, or Bun, use the matching commands (the agent hands them to you in manual mode and runs them itself in automatic mode):
+If your project uses pnpm, Yarn, or Bun, use the matching install command below. The agent runs the install command itself in automatic mode; the "Run the CLI" column is for manual mode only (automatic mode uses `auto.mjs` instead of the interactive CLI).
 
-| Package manager | Install `env-secret` | Run the CLI |
+| Package manager | Install `env-secret` | Run the CLI (manual mode only) |
 |---|---|---|
 | npm | `npm install --save-dev env-secret` | `npx env-secret <command>` |
 | pnpm | `pnpm add -D env-secret` | `pnpm exec env-secret <command>` |
 | Yarn | `yarn add -D env-secret` | `yarn env-secret <command>` |
 | Bun | `bun add -d env-secret` | `bunx env-secret <command>` |
 
-If the project has no `package.json`, the fallback is `npm install --no-save env-secret` and `npx env-secret <command>`.
+If the project has no `package.json`, the install fallback is `npm install --no-save env-secret`; in manual mode only, run the CLI with `npx env-secret <command>`.
 
 > **Note:** `npm install env-secret` runs a postinstall step that appends `.env` and `.env.local` to `.gitignore` if missing. The skill tells you before installing.
 
@@ -663,7 +663,7 @@ git commit -m "Add encrypted environment configuration"
 - Include `.gitignore` only if it changed.
 - Never add `.env` or `.env.local`.
 - Never add `.env-secret-recovery.json`. The helper gitignores it and it contains the plaintext recovery codes.
-- If `.env-secret-recovery.json` is missing from `.gitignore`, run the automatic-mode helper (which appends the exact line) or add the line with approval.
+- If `.env-secret-recovery.json` is missing from `.gitignore`, any successful `auto.mjs` run appends the exact line (re-running `lock` when `.secret` files or the recovery file exist hits the `--overwrite` gate until approved), or add the line with approval.
 - If `.env-secret-recovery.json` was committed earlier, treat the recovery codes as exposed: remove it from the index and history with approval, stay safe by changing `ENV_SECRET_PASSWORD` and running `auto.mjs recover --overwrite` to rotate the password and recovery codes, and rotate any secrets that were exposed.
 - If plaintext files are already tracked, remove them from the index **after approval** and rotate any secrets that were committed:
   ```bash
@@ -696,7 +696,7 @@ git commit -m "Add encrypted environment configuration"
 | `Encryption verification failed.` (exit 1) | The package's decrypt-and-compare self-check failed during `lock` or `recover`. | Do not commit the output. Retry; if it repeats, stop and report. |
 | `Environment configuration check failed.` (exit 1) | No valid `.secret`, or `.env`/`.env.local` are not exact `.gitignore` lines. | Run `inspect.mjs` to see which condition failed, fix it, and re-check. |
 | `.secret` files are ignored by Git | A broad pattern such as `.env*` hides them. | Add `!.env.secret` and `!.env.local.secret` with approval, or narrow the pattern. |
-| `Unable to safely write output file.` (exit 1) | Atomic write failed (permissions, disk, rename). | Fix permissions/disk space and retry. No partial output is left. |
+| `Unable to safely write output file.` (exit 1) | Staged atomic write of `.secret`, restored plaintext, or the recovery file failed (permissions, disk, rename). | Fix permissions/disk space and retry. No partial staged output is left. `.gitignore` writes are not staged: failures there surface the raw filesystem error with exit 1. |
 | `forget` shows `*` instead of `Enter recovery code:` | Known package quirk: the recovery prompt is masked by the password filter. | Type or paste the recovery code at `*` and press Enter. |
 | `npx` / `env-secret` not found | Node.js is missing/old, or `env-secret` is not installed in the project. | Confirm `node --version` is 20+, then run the install command from the table above. |
 | Agent does not use the skill | Skill folder not in a discovered path, or tool lacks skill support. | Check the install path for your tool, restart the agent, or use project-level install / manual mode. |
@@ -738,5 +738,5 @@ Keep these files together when installing. `SKILL.md` refers to `inspect.mjs`, `
 ## Testing
 
 - `node selftest.mjs` — verifies the inspector reports metadata, formats, recovery-slot counts, unsupported variants, `passwordEnvSet`, and Git ignore state without leaking seeded fake secret values. Exit 0 and `PASS` expected.
-- `node auto-selftest.mjs` — installs `env-secret@1.0.1` into a throwaway temp project (needs npm and network), then checks `auto.mjs` lock, unlock, recover, approval gates, recovery-code rotation, file permissions, and that no fixture value, password, or recovery code leaks. Uses fake values only and removes its temp directories. Exit 0 and `PASS auto: lock, unlock, recover; gates, rotation, no secret leaks` expected.
+- `node auto-selftest.mjs` — installs `env-secret@1.0.1` into a throwaway temp project (needs npm and network), then checks `auto.mjs` lock, unlock, recover, approval gates, recovery-code rotation, file permissions (mode `0600` checks run on POSIX only; skipped on Windows), and that no fixture value, password, or recovery code leaks. Uses fake values only and removes its temp directories. Exit 0 and `PASS auto: lock, unlock, recover; gates, rotation, no secret leaks` expected.
 - End-to-end verification against the real `env-secret@1.0.1` CLI through a Windows pseudo-terminal (manual CLI PTY test): 57/57 checks passed (lock, check, status, Git add/commit, unlock, wrong password, invalid recovery code, relock, forget recovery, final verification). Only temporary fake values were used; artifacts were removed. Details are recorded in [REFERENCE.md](REFERENCE.md).
