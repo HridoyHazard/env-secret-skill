@@ -115,7 +115,7 @@ try {
     ["install", "--save-dev", "env-secret@1.0.1", "--no-audit", "--no-fund"],
     { cwd: projectDir, encoding: "utf8", shell: process.platform === "win32" },
   );
-  assert.equal(install.status, 0, `env-secret install failed: ${install.stderr || install.stdout}`);
+  assert.equal(install.status, 0, "env-secret install failed");
 
   await writeFile(join(projectDir, ".env"), ENV_TEXT);
   await writeFile(join(projectDir, ".env.local"), LOCAL_TEXT);
@@ -125,7 +125,7 @@ try {
   // 1. Missing and empty password env var.
   for (const [label, password] of [["missing", undefined], ["empty", ""]]) {
     const result = runAuto(["lock"], password);
-    assert.equal(result.status, 2, `${label} password must exit 2: ${result.stderr}`);
+    assert.equal(result.status, 2, `${label} password must exit 2`);
     assert.match(result.stderr, /ENV_SECRET_PASSWORD/, `${label} password must name the variable`);
     assertNoLeak(result);
     assert.ok(!(await exists(join(projectDir, ".env.secret"))), `${label} password must not write a secret`);
@@ -136,7 +136,7 @@ try {
   await writeFile(join(emptyDir, ".env"), ENV_TEXT);
   const emptyEnvBefore = await snap(join(emptyDir, ".env"));
   const missingPkg = runAutoAt(emptyDir, ["lock"], PASSWORD);
-  assert.equal(missingPkg.status, 1, missingPkg.stderr);
+  assert.equal(missingPkg.status, 1, "lock without env-secret must exit 1");
   assert.match(missingPkg.stderr, /env-secret is not installed/);
   assertNoLeak(missingPkg);
   assertSameSnap(emptyEnvBefore, await snap(join(emptyDir, ".env")), ".env in project without env-secret");
@@ -147,7 +147,7 @@ try {
   const placeholderRecovery = '{"version":1,"codes":["FAKE_PLACEHOLDER"]}\n';
   await writeFile(join(projectDir, RECOVERY_FILE), placeholderRecovery);
   const blocked = runAuto(["lock"], PASSWORD);
-  assert.equal(blocked.status, 1, blocked.stderr);
+  assert.equal(blocked.status, 1, "existing recovery file must block lock");
   assert.match(blocked.stderr, /--overwrite/);
   assertNoLeak(blocked);
   assert.ok(
@@ -164,7 +164,7 @@ try {
     ".env.production": await snap(join(projectDir, ".env.production")),
   };
   const locked = runAuto(["lock"], PASSWORD);
-  assert.equal(locked.status, 0, locked.stderr);
+  assert.equal(locked.status, 0, "lock must exit 0");
   assert.ok(locked.stdout.includes(".env -> .env.secret"), "stdout must report .env -> .env.secret");
   assert.ok(locked.stdout.includes(".env.local -> .env.local.secret"), "stdout must report .env.local -> .env.local.secret");
   assert.ok(locked.stdout.includes(RECOVERY_FILE), "stdout must report the recovery file");
@@ -199,7 +199,7 @@ try {
     [RECOVERY_FILE]: await snap(join(projectDir, RECOVERY_FILE)),
   };
   const relock = runAuto(["lock"], PASSWORD);
-  assert.equal(relock.status, 1, relock.stderr);
+  assert.equal(relock.status, 1, "second lock without --overwrite must exit 1");
   assert.match(relock.stderr, /--overwrite/);
   assertNoLeak(relock, codes1);
   for (const name of [".env.secret", ".env.local.secret", RECOVERY_FILE]) {
@@ -208,7 +208,7 @@ try {
 
   // 6. Re-lock with --overwrite rotates codes and files.
   const relockOverwrite = runAuto(["lock", "--overwrite"], PASSWORD);
-  assert.equal(relockOverwrite.status, 0, relockOverwrite.stderr);
+  assert.equal(relockOverwrite.status, 0, "re-lock with --overwrite must exit 0");
   const codes2 = await readRecoveryCodes();
   assert.ok(codes2.every((code) => !codes1.includes(code)), "re-lock must rotate all recovery codes");
   assertNoLeak(relockOverwrite, [...codes1, ...codes2]);
