@@ -93,10 +93,10 @@ function countRecoverySlots(text) {
 }
 
 function parseArgs(argv) {
-  if (argv.length === 1 && argv[0] === "lock") return { command: "lock", overwrite: false };
-  if (argv.length === 2 && argv[0] === "lock" && argv[1] === "--overwrite") {
-    return { command: "lock", overwrite: true };
-  }
+  const [command, flag] = argv;
+  if (command !== "lock" && command !== "unlock") throw new AutoError(USAGE, 2);
+  if (argv.length === 1) return { command, overwrite: false };
+  if (argv.length === 2 && flag === "--overwrite") return { command, overwrite: true };
   throw new AutoError(USAGE, 2);
 }
 
@@ -175,6 +175,50 @@ async function lockFiles(root, api, password, overwrite) {
   );
 }
 
+async function unlockFiles(root, api, password, overwrite) {
+  const present = [];
+  for (const name of ENV_FILES) {
+    if (await exists(join(root, secretName(name)))) present.push(name);
+  }
+  if (present.length === 0) {
+    throw new AutoError("No .env.secret or .env.local.secret file found.", 1);
+  }
+
+  // Decrypt everything in memory first so a bad password or corrupt secret
+  // leaves every file on disk untouched.
+  const decrypted = [];
+  for (const name of present) {
+    const value = await api.decryptEnv(await readFile(join(root, secretName(name))), password);
+    decrypted.push({ name, value });
+  }
+
+  const conflicts = [];
+  for (const { name } of decrypted) {
+    if (await exists(join(root, name))) conflicts.push(name);
+  }
+  if (conflicts.length > 0 && !overwrite) {
+    throw new AutoError(
+      `Existing ${conflicts.join(", ")} would be overwritten. Re-run with --overwrite only after explicit approval.`,
+      1,
+    );
+  }
+
+  await ensureIgnoreLines(root);
+  await writeFilesAtomically(decrypted.map(({ name, value }) => ({ path: join(root, name), data: value })));
+
+  for (const { name, value } of decrypted) {
+    let restored;
+    try {
+      restored = (await readFile(join(root, name))).equals(value);
+    } catch {
+      restored = false;
+    }
+    if (!restored) throw new AutoError(`Verification failed for ${name}.`, 1);
+    stdout.write(`Restored ${name} (${value.length} bytes)\n`);
+  }
+  if (!(await hasIgnoreLines(root))) throw new AutoError("Verification failed for .gitignore.", 1);
+}
+
 async function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
@@ -192,6 +236,7 @@ async function main() {
     const root = cwd();
     const api = await loadEnvSecret(root);
     if (args.command === "lock") await lockFiles(root, api, password, args.overwrite);
+    if (args.command === "unlock") await unlockFiles(root, api, password, args.overwrite);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr.write(`Error: ${message}\n`);

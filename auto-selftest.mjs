@@ -219,7 +219,110 @@ try {
   assertSameSnap(plainBefore[".env.local"], await snap(join(projectDir, ".env.local")), ".env.local after --overwrite");
   assertSameSnap(plainBefore[".env.production"], await snap(join(projectDir, ".env.production")), ".env.production after --overwrite");
 
-  process.stdout.write("PASS auto lock: lock, gates, recovery file, no leaks\n");
+  // 7. Unlock with a wrong password writes nothing.
+  const secretSnapshots = {
+    ".env.secret": await snap(join(projectDir, ".env.secret")),
+    ".env.local.secret": await snap(join(projectDir, ".env.local.secret")),
+    [RECOVERY_FILE]: await snap(join(projectDir, RECOVERY_FILE)),
+  };
+  await rm(join(projectDir, ".env"));
+  await rm(join(projectDir, ".env.local"));
+  const wrongUnlock = runAuto(["unlock"], WRONG_PASSWORD);
+  assert.equal(wrongUnlock.status, 1, "unlock with a wrong password must exit 1");
+  assert.ok(
+    /Invalid password or corrupted secret file\./.test(wrongUnlock.stderr),
+    "wrong password must report the package decryption message",
+  );
+  assertNoLeak(wrongUnlock, codes2);
+  assert.ok(!(await exists(join(projectDir, ".env"))), "wrong password must not create .env");
+  assert.ok(!(await exists(join(projectDir, ".env.local"))), "wrong password must not create .env.local");
+  for (const name of [".env.secret", ".env.local.secret", RECOVERY_FILE]) {
+    assertSameSnap(secretSnapshots[name], await snap(join(projectDir, name)), `${name} after wrong-password unlock`);
+  }
+
+  const unlocked = runAuto(["unlock"], PASSWORD);
+  assert.equal(unlocked.status, 0, "unlock must exit 0");
+  assert.ok(
+    (await readFile(join(projectDir, ".env"))).equals(Buffer.from(ENV_TEXT)),
+    ".env must be restored exactly",
+  );
+  assert.ok(
+    (await readFile(join(projectDir, ".env.local"))).equals(Buffer.from(LOCAL_TEXT)),
+    ".env.local must be restored exactly",
+  );
+  assert.ok(unlocked.stdout.includes("Restored .env "), "stdout must report .env restored");
+  assert.ok(unlocked.stdout.includes("Restored .env.local "), "stdout must report .env.local restored");
+  assertNoLeak(unlocked, codes2);
+  for (const name of [".env.secret", ".env.local.secret", RECOVERY_FILE]) {
+    assertSameSnap(secretSnapshots[name], await snap(join(projectDir, name)), `${name} after unlock`);
+  }
+
+  // 8. Unlock refuses to overwrite existing plaintext without --overwrite.
+  const conflictText = "FAKE_CONFLICT_SENTINEL\n";
+  await writeFile(join(projectDir, ".env"), conflictText);
+  const conflictUnlock = runAuto(["unlock"], PASSWORD);
+  assert.equal(conflictUnlock.status, 1, "unlock over existing plaintext must exit 1");
+  assert.ok(/--overwrite/.test(conflictUnlock.stderr), "conflict must mention --overwrite");
+  assert.ok(
+    !`${conflictUnlock.stdout}${conflictUnlock.stderr}`.includes("FAKE_CONFLICT_SENTINEL"),
+    "output leaked the conflict sentinel",
+  );
+  assertNoLeak(conflictUnlock, codes2);
+  assert.ok(
+    (await readFile(join(projectDir, ".env"))).equals(Buffer.from(conflictText)),
+    "conflict must not change .env",
+  );
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(secretSnapshots[name], await snap(join(projectDir, name)), `${name} after conflict`);
+  }
+
+  const overwriteUnlock = runAuto(["unlock", "--overwrite"], PASSWORD);
+  assert.equal(overwriteUnlock.status, 0, "unlock --overwrite must exit 0");
+  assert.ok(
+    (await readFile(join(projectDir, ".env"))).equals(Buffer.from(ENV_TEXT)),
+    ".env must be restored exactly after --overwrite",
+  );
+  assert.ok(
+    (await readFile(join(projectDir, ".env.local"))).equals(Buffer.from(LOCAL_TEXT)),
+    ".env.local must be restored exactly after --overwrite",
+  );
+  assertNoLeak(overwriteUnlock, codes2);
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(secretSnapshots[name], await snap(join(projectDir, name)), `${name} after overwrite unlock`);
+  }
+
+  // 9. Corrupt second secret fails before writing anything.
+  const localSecretBytes = await readFile(join(projectDir, ".env.local.secret"));
+  await rm(join(projectDir, ".env"));
+  await rm(join(projectDir, ".env.local"));
+  await writeFile(join(projectDir, ".env.local.secret"), "NOT_AN_ENVHIDE_FILE\n");
+  const envSecretSnapshot = await snap(join(projectDir, ".env.secret"));
+  const corruptUnlock = runAuto(["unlock", "--overwrite"], PASSWORD);
+  assert.equal(corruptUnlock.status, 1, "corrupt .env.local.secret must exit 1");
+  assert.ok(
+    /Invalid password or corrupted secret file\./.test(corruptUnlock.stderr),
+    "corrupt secret must report the package decryption message",
+  );
+  assertNoLeak(corruptUnlock, codes2);
+  assert.ok(!(await exists(join(projectDir, ".env"))), "corrupt secret must not create .env");
+  assert.ok(!(await exists(join(projectDir, ".env.local"))), "corrupt secret must not create .env.local");
+  assertSameSnap(envSecretSnapshot, await snap(join(projectDir, ".env.secret")), ".env.secret after corrupt unlock");
+
+  await writeFile(join(projectDir, ".env.local.secret"), localSecretBytes);
+  const recovered = runAuto(["unlock"], PASSWORD);
+  assert.equal(recovered.status, 0, "unlock after restoring the secret must exit 0");
+  assert.ok(
+    (await readFile(join(projectDir, ".env"))).equals(Buffer.from(ENV_TEXT)),
+    ".env must be restored exactly after recovery",
+  );
+  assert.ok(
+    (await readFile(join(projectDir, ".env.local"))).equals(Buffer.from(LOCAL_TEXT)),
+    ".env.local must be restored exactly after recovery",
+  );
+  assertNoLeak(recovered, codes2);
+  assertSameSnap(plainBefore[".env.production"], await snap(join(projectDir, ".env.production")), ".env.production after unlock");
+
+  process.stdout.write("PASS auto lock+unlock: gates, corrupt secret, no leaks\n");
 } finally {
   await rm(projectDir, { recursive: true, force: true });
   await rm(emptyDir, { recursive: true, force: true });
