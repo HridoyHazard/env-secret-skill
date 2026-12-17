@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -322,7 +322,133 @@ try {
   assertNoLeak(recovered, codes2);
   assertSameSnap(plainBefore[".env.production"], await snap(join(projectDir, ".env.production")), ".env.production after unlock");
 
-  process.stdout.write("PASS auto lock+unlock: gates, corrupt secret, no leaks\n");
+  // 10. Recover without --overwrite fails before touching files.
+  const recoverGateBefore = {
+    ".env.secret": await snap(join(projectDir, ".env.secret")),
+    ".env.local.secret": await snap(join(projectDir, ".env.local.secret")),
+    [RECOVERY_FILE]: await snap(join(projectDir, RECOVERY_FILE)),
+  };
+  const recoverGate = runAuto(["recover"], NEW_PASSWORD);
+  assert.equal(recoverGate.status, 1, "recover without --overwrite must exit 1");
+  assert.ok(/--overwrite/.test(recoverGate.stderr), "recover gate must mention --overwrite");
+  assertNoLeak(recoverGate, codes2);
+  for (const name of [".env.secret", ".env.local.secret", RECOVERY_FILE]) {
+    assertSameSnap(recoverGateBefore[name], await snap(join(projectDir, name)), `${name} after recover gate`);
+  }
+
+  // 11. Recover with a missing recovery file fails and leaves files untouched.
+  const recoveryText = await readFile(join(projectDir, RECOVERY_FILE), "utf8");
+  await unlink(join(projectDir, RECOVERY_FILE));
+  const missingRecovery = runAuto(["recover", "--overwrite"], NEW_PASSWORD);
+  assert.equal(missingRecovery.status, 1, "recover without recovery file must exit 1");
+  assert.ok(
+    /\.env-secret-recovery\.json/.test(missingRecovery.stderr),
+    "missing recovery file must name the recovery file",
+  );
+  assertNoLeak(missingRecovery, codes2);
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(recoverGateBefore[name], await snap(join(projectDir, name)), `${name} after missing recovery file`);
+  }
+  assert.ok(!(await exists(join(projectDir, RECOVERY_FILE))), "missing recovery file must not be recreated");
+
+  // 12. Recover with a malformed recovery file fails and leaves files untouched.
+  const malformedRecovery = '{"version":1,"codes":["FAKE_RECOVERY_PLACEHOLDER_ONLY"]}\n';
+  await writeFile(join(projectDir, RECOVERY_FILE), malformedRecovery);
+  const malformed = runAuto(["recover", "--overwrite"], NEW_PASSWORD);
+  assert.equal(malformed.status, 1, "recover with malformed recovery file must exit 1");
+  assert.ok(
+    /\.env-secret-recovery\.json/.test(malformed.stderr),
+    "malformed recovery file must name the recovery file",
+  );
+  assertNoLeak(malformed, codes2);
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(recoverGateBefore[name], await snap(join(projectDir, name)), `${name} after malformed recovery file`);
+  }
+  assert.ok(
+    (await readFile(join(projectDir, RECOVERY_FILE), "utf8")) === malformedRecovery,
+    "malformed recovery file must remain unchanged",
+  );
+  await writeFile(join(projectDir, RECOVERY_FILE), recoveryText);
+
+  // 13. Successful recover rotates secrets and recovery codes.
+  const beforeRecover = {
+    ".env.secret": await snap(join(projectDir, ".env.secret")),
+    ".env.local.secret": await snap(join(projectDir, ".env.local.secret")),
+    [RECOVERY_FILE]: await snap(join(projectDir, RECOVERY_FILE)),
+  };
+  const recoveredRun = runAuto(["recover", "--overwrite"], NEW_PASSWORD);
+  assert.equal(recoveredRun.status, 0, "recover --overwrite must exit 0");
+  const codes3 = await readRecoveryCodes();
+  assert.ok(codes3.every((code) => !codes2.includes(code)), "recover must rotate all recovery codes");
+  assertNoLeak(recoveredRun, [...codes2, ...codes3]);
+  assert.ok(recoveredRun.stdout.includes(".env.secret"), "stdout must report .env.secret");
+  assert.ok(recoveredRun.stdout.includes(".env.local.secret"), "stdout must report .env.local.secret");
+  assert.ok(recoveredRun.stdout.includes(RECOVERY_FILE), "stdout must report the recovery file");
+  assert.ok(
+    recoveredRun.stdout.includes(`Recovery codes saved to ${RECOVERY_FILE} `),
+    "stdout must report the recovery backup metadata",
+  );
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assert.ok(
+      (await snap(join(projectDir, name))).hash !== beforeRecover[name].hash,
+      `${name} hash must change after recover`,
+    );
+    await assertLockedSecret(join(projectDir, name));
+  }
+  assert.ok(
+    (await snap(join(projectDir, RECOVERY_FILE))).hash !== beforeRecover[RECOVERY_FILE].hash,
+    "recovery file hash must change after recover",
+  );
+  const ignoreAfterRecover = (await readFile(join(projectDir, ".gitignore"), "utf8"))
+    .split(/\r?\n/)
+    .map((line) => line.trim());
+  for (const line of [".env", ".env.local", RECOVERY_FILE]) {
+    assert.ok(ignoreAfterRecover.includes(line), `.gitignore must still contain an exact ${line} line`);
+  }
+  assertSameSnap(plainBefore[".env.production"], await snap(join(projectDir, ".env.production")), ".env.production after recover");
+  if (process.platform !== "win32") {
+    for (const name of [".env.secret", ".env.local.secret", RECOVERY_FILE]) {
+      const info = await stat(join(projectDir, name));
+      assert.equal(info.mode & 0o777, 0o600, `${name} must be written with mode 0600 after recover`);
+    }
+  }
+
+  // 14. After recover the new password unlocks and the old password fails.
+  await rm(join(projectDir, ".env"), { force: true });
+  await rm(join(projectDir, ".env.local"), { force: true });
+  const afterRecover = {
+    ".env.secret": await snap(join(projectDir, ".env.secret")),
+    ".env.local.secret": await snap(join(projectDir, ".env.local.secret")),
+  };
+  const oldPasswordUnlock = runAuto(["unlock"], PASSWORD);
+  assert.equal(oldPasswordUnlock.status, 1, "unlock with the old password must exit 1 after recover");
+  assert.ok(
+    /Invalid password or corrupted secret file\./.test(oldPasswordUnlock.stderr),
+    "old password must report the package decryption message",
+  );
+  assertNoLeak(oldPasswordUnlock, [...codes2, ...codes3]);
+  assert.ok(!(await exists(join(projectDir, ".env"))), "old password must not create .env");
+  assert.ok(!(await exists(join(projectDir, ".env.local"))), "old password must not create .env.local");
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(afterRecover[name], await snap(join(projectDir, name)), `${name} after old-password unlock`);
+  }
+
+  const newUnlock = runAuto(["unlock"], NEW_PASSWORD);
+  assert.equal(newUnlock.status, 0, "unlock with the new password must exit 0");
+  assert.ok(
+    (await readFile(join(projectDir, ".env"))).equals(Buffer.from(ENV_TEXT)),
+    ".env must be restored exactly after recover",
+  );
+  assert.ok(
+    (await readFile(join(projectDir, ".env.local"))).equals(Buffer.from(LOCAL_TEXT)),
+    ".env.local must be restored exactly after recover",
+  );
+  assertNoLeak(newUnlock, [...codes2, ...codes3]);
+  for (const name of [".env.secret", ".env.local.secret"]) {
+    assertSameSnap(afterRecover[name], await snap(join(projectDir, name)), `${name} after new-password unlock`);
+  }
+
+  process.stdout.write("PASS auto: lock, unlock, recover; gates, rotation, no secret leaks\n");
 } finally {
   await rm(projectDir, { recursive: true, force: true });
   await rm(emptyDir, { recursive: true, force: true });

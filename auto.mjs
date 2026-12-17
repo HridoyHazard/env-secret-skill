@@ -94,10 +94,39 @@ function countRecoverySlots(text) {
 
 function parseArgs(argv) {
   const [command, flag] = argv;
-  if (command !== "lock" && command !== "unlock") throw new AutoError(USAGE, 2);
+  if (command !== "lock" && command !== "unlock" && command !== "recover") {
+    throw new AutoError(USAGE, 2);
+  }
   if (argv.length === 1) return { command, overwrite: false };
   if (argv.length === 2 && flag === "--overwrite") return { command, overwrite: true };
   throw new AutoError(USAGE, 2);
+}
+
+function buildRecoveryFile(codes) {
+  return `${JSON.stringify({ version: 1, createdAt: new Date().toISOString(), codes }, null, 2)}\n`;
+}
+
+async function readRecoveryFile(root) {
+  try {
+    const data = JSON.parse(await readFile(join(root, RECOVERY_FILE), "utf8"));
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      data.version !== 1 ||
+      !Array.isArray(data.codes) ||
+      data.codes.length !== 3 ||
+      new Set(data.codes).size !== 3 ||
+      !data.codes.every((code) => typeof code === "string" && code.length > 0)
+    ) {
+      throw new Error("invalid recovery file");
+    }
+    return data;
+  } catch {
+    throw new AutoError(
+      "Recovery file .env-secret-recovery.json is missing or invalid. Restore a backed-up copy or use the manual env-secret forget workflow.",
+      1,
+    );
+  }
 }
 
 async function exists(path) {
@@ -146,7 +175,7 @@ async function lockFiles(root, api, password, overwrite) {
   }
   outputs.push({
     path: join(root, RECOVERY_FILE),
-    data: `${JSON.stringify({ version: 1, createdAt: new Date().toISOString(), codes }, null, 2)}\n`,
+    data: buildRecoveryFile(codes),
   });
 
   await ensureIgnoreLines(root);
@@ -219,6 +248,88 @@ async function unlockFiles(root, api, password, overwrite) {
   if (!(await hasIgnoreLines(root))) throw new AutoError("Verification failed for .gitignore.", 1);
 }
 
+async function recoverFiles(root, api, password, overwrite) {
+  if (!overwrite) {
+    throw new AutoError(
+      "recover replaces encrypted files and recovery codes. Re-run with --overwrite only after explicit approval.",
+      1,
+    );
+  }
+
+  const sources = [];
+  for (const name of ENV_FILES) {
+    if (await exists(join(root, secretName(name)))) sources.push(name);
+  }
+  if (sources.length === 0) {
+    throw new AutoError("No .env.secret or .env.local.secret file found.", 1);
+  }
+
+  const recovery = await readRecoveryFile(root);
+  const firstText = await readFile(join(root, secretName(sources[0])), "utf8");
+  if (countRecoverySlots(firstText) !== 3) {
+    throw new AutoError(
+      `${secretName(sources[0])} has no recovery slots; recovery is impossible from it.`,
+      1,
+    );
+  }
+  const oldPassword = await api.recoverPasswordFromSecret(firstText, recovery.codes[0]);
+
+  // Decrypt everything in memory first so a failure leaves every file untouched.
+  const values = [];
+  for (const name of sources) {
+    const value = await api.decryptEnv(await readFile(join(root, secretName(name))), oldPassword);
+    values.push({ name, value });
+  }
+
+  const items = [];
+  for (const { name, value } of values) {
+    const secret = await api.encryptEnv(value, password);
+    const verified = (await api.decryptEnv(secret, password)).equals(value);
+    if (!verified) throw new AutoError("Encryption verification failed.", 1);
+    items.push({ name, value, secret });
+  }
+
+  const codes = [...api.generateRecoveryCodes()];
+  const outputs = [];
+  for (const item of items) {
+    outputs.push({
+      path: join(root, secretName(item.name)),
+      data: await api.attachRecoverySlots(item.secret, password, codes),
+    });
+  }
+  outputs.push({ path: join(root, RECOVERY_FILE), data: buildRecoveryFile(codes) });
+
+  await ensureIgnoreLines(root);
+  await writeFilesAtomically(outputs);
+
+  const lines = [];
+  for (const item of items) {
+    const name = secretName(item.name);
+    try {
+      const text = await readFile(join(root, name), "utf8");
+      const size = (await stat(join(root, name))).size;
+      const parsed = api.parseEncryptedEnv(text);
+      const decrypted = (await api.decryptEnv(text, password)).equals(item.value);
+      if (parsed.version !== 2 || countRecoverySlots(text) !== 3 || !decrypted) {
+        throw new Error("verification mismatch");
+      }
+      lines.push(`Rotated ${name} (v2, 3 recovery slots, ${size} bytes)\n`);
+    } catch {
+      throw new AutoError(`Verification failed for ${name}.`, 1);
+    }
+  }
+  try {
+    await readRecoveryFile(root);
+  } catch {
+    throw new AutoError(`Verification failed for ${RECOVERY_FILE}.`, 1);
+  }
+  if (!(await hasIgnoreLines(root))) throw new AutoError("Verification failed for .gitignore.", 1);
+  for (const line of lines) stdout.write(line);
+  stdout.write(
+    `Recovery codes saved to ${RECOVERY_FILE} (back it up; do not commit; do not read it in chat).\n`,
+  );
+}
+
 async function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
@@ -237,6 +348,7 @@ async function main() {
     const api = await loadEnvSecret(root);
     if (args.command === "lock") await lockFiles(root, api, password, args.overwrite);
     if (args.command === "unlock") await unlockFiles(root, api, password, args.overwrite);
+    if (args.command === "recover") await recoverFiles(root, api, password, args.overwrite);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     stderr.write(`Error: ${message}\n`);
