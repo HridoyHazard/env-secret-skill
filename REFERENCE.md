@@ -99,6 +99,23 @@ Errors: `EnvHideError` is the base class with `readonly exitCode: number` (const
 
 All cryptography, format parsing, and recovery handling stay inside the official package. `auto.mjs` adds orchestration only: file selection, approval gates, atomic staged writes for `.secret`/plaintext/recovery outputs, a plain `.gitignore` append, and the plaintext recovery file.
 
+## Git helper (git.mjs)
+
+`git.mjs` lives beside `SKILL.md`. It is orchestration only and never touches cryptography beyond calling the project-local `parseEncryptedEnv` to validate a `.secret` (header-only check if `env-secret` is not installed).
+
+```bash
+node "<skill-dir>/git.mjs" check|commit-push [--message <text>] [--no-push] [--remote <name>] [--allow-stale]
+```
+
+- Exit 0 on success, 1 on a blocked or failed step, 2 on bad usage. Errors go to stderr as `Error: <message>`. There is no force flag: `--force` exits 2 with usage.
+- `check` is read-only (no `.gitignore` edit, no staging, no commit). `commit-push` runs the same checks, then stages, scans, commits, and pushes.
+- Never allowed in a commit or push: plaintext `.env*` files (templates ending `.example`, `.sample`, `.template`, `.dist` are allowed; `.secret` files are allowed), `.env-secret-recovery.json`, and private key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`). Paths under `node_modules` are ignored by this rule.
+- Content scan of the staged diff (added lines only, `.secret` files skipped): private key blocks, AWS access key ids, GitHub tokens, Slack tokens, `envsecret-...` recovery codes, the `ENV_SECRET_PASSWORD` value when set, and any value of 12+ characters taken from a local plaintext env file (plain lowercase words and URLs without credentials are skipped). Reports show file and rule only.
+- Staging uses explicit paths from `git status --porcelain=v1 -z`, in chunks of 100. On any finding the helper unstages exactly those paths.
+- After committing it re-scans `HEAD --not --remotes=<remote>` (file names and patch text) so earlier unpushed local commits are covered, runs `git push [-u] <remote> <branch>`, and requires `<remote>/<branch>` to equal `HEAD` afterwards.
+- Stale detection: a plaintext file whose mtime is more than 2 seconds newer than its `.secret` blocks the run unless `--allow-stale` is passed. `auto.mjs unlock` copies each `.secret` mtime onto the restored plaintext so a fresh unlock is not flagged.
+- Tested by `git-selftest.mjs` against a throwaway project with a local bare remote (see README, Testing).
+
 ## Automation helper (auto.mjs)
 
 `auto.mjs` lives beside `SKILL.md`. It replaces the interactive CLI for `lock`, `unlock`, and `recover`. When `ENV_SECRET_PASSWORD` is set (preflight `passwordEnvSet: true`), it uses that password. When it is missing or empty, the skill passes `--prompt` and the helper opens a local masked password dialog on the user's desktop; it never prompts in chat and never calls the CLI. If no local prompt is available, the skill falls back to manual CLI handoff.
@@ -111,6 +128,8 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite] [--prompt]
 
 - Run from the target project root; the helper uses `process.cwd()` as the project root.
 - Requires Node.js 20 or newer. Arguments are validated first; the Node.js check runs before any password, package, or file work (failure exits 1, while invalid arguments still exit 2).
+- Project root: inside a Git work tree, walks up from the current directory to the repository root and uses the nearest folder containing `.env`, `.env.local`, `.env.local.secret`, or `.env.secret`; otherwise uses the current directory. Prints `Project root: <path>` when it differs.
+- With `--prompt` and no `ENV_SECRET_PASSWORD`, `lock` and `recover` ask for the password twice and exit 2 with `Error: Passwords do not match.` on a mismatch; `unlock` asks once.
 - Resolves the project-local package with `createRequire(join(root, "package.json"))`, `require.resolve("env-secret")`, and a dynamic `import()` of the resolved entry. It never resolves `env-secret` from the skill folder.
 - Password comes from `process.env.ENV_SECRET_PASSWORD` when set (non-empty); it takes precedence over `--prompt`. Otherwise, with `--prompt`, the helper opens a local masked dialog: Windows PowerShell WinForms form, macOS `osascript` hidden-answer dialog, or Linux `zenity --password` / `kdialog --password` (in that order, falling back on `ENOENT` only). The password is read from the dialog's stdout in memory and never printed, logged, written to disk, or placed in chat/arguments. An empty password from the dialog exits 2 with `Error: Password must not be empty.` Prompt cancellation or failure exits 2 with `Error: Password prompt cancelled or unavailable.` (or `Error: Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.` when no prompt tool exists). Missing/empty env var without `--prompt` exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` before any file is touched.
 - Arguments are one of `lock`, `unlock`, `recover`, optionally followed by any order of `--overwrite` and `--prompt` (duplicates rejected). Anything else exits 2 with `Error: Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]`.

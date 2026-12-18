@@ -4,7 +4,7 @@
 // Never prints file contents, the password, or recovery-code values.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { open, access, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, access, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { cwd, stderr, stdout } from "node:process";
 import { dirname, join } from "node:path";
@@ -14,6 +14,8 @@ const ENV_FILES = [".env", ".env.local"];
 const RECOVERY_FILE = ".env-secret-recovery.json";
 const IGNORE_LINES = [".env", ".env.local", RECOVERY_FILE];
 const USAGE = "Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]";
+const PROMPT_LABEL = "Enter env encryption password:";
+const CONFIRM_LABEL = "Confirm env encryption password:";
 
 const secretName = (name) => `${name}.secret`;
 
@@ -144,6 +146,35 @@ async function exists(path) {
   }
 }
 
+// Project root detection. Only searches inside a Git work tree: walks from the
+// start directory up to the repository root and picks the nearest directory
+// that holds .env, .env.local, or a matching .secret file. Outside a Git
+// repository, or when nothing is found, the start directory is the root.
+// Never looks above the repository root, so stray files elsewhere are ignored.
+async function findProjectRoot(start) {
+  const chain = [];
+  let dir = start;
+  let inRepo = false;
+  for (;;) {
+    chain.push(dir);
+    if (await exists(join(dir, ".git"))) {
+      inRepo = true;
+      break;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (!inRepo) return start;
+  const names = [...ENV_FILES, ...ENV_FILES.map(secretName)];
+  for (const candidate of chain) {
+    for (const name of names) {
+      if (await exists(join(candidate, name))) return candidate;
+    }
+  }
+  return start;
+}
+
 async function lockFiles(root, api, password, overwrite) {
   const present = [];
   for (const name of ENV_FILES) {
@@ -240,6 +271,17 @@ async function unlockFiles(root, api, password, overwrite) {
 
   await ensureIgnoreLines(root);
   await writeFilesAtomically(decrypted.map(({ name, value }) => ({ path: join(root, name), data: value })));
+
+  // Give each restored file its .secret's mtime so a later edit shows up as
+  // "plaintext newer than encrypted" (git.mjs uses this to flag a stale .secret).
+  for (const { name } of decrypted) {
+    try {
+      const info = await stat(join(root, secretName(name)));
+      await utimes(join(root, name), info.atime, info.mtime);
+    } catch {
+      // best effort
+    }
+  }
 
   for (const { name, value } of decrypted) {
     let restored;
@@ -349,7 +391,7 @@ $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.MinimizeBox = $false
 $label = New-Object System.Windows.Forms.Label
-$label.Text = 'Enter env encryption password:'
+$label.Text = '${PROMPT_LABEL}'
 $label.AutoSize = $true
 $label.Location = New-Object System.Drawing.Point(12, 15)
 $form.Controls.Add($label)
@@ -378,13 +420,21 @@ if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 `.trim();
 
-function promptForPassword() {
+function promptForPassword(label = PROMPT_LABEL) {
   let candidates;
   if (process.platform === "win32") {
     candidates = [
       {
         command: "powershell.exe",
-        args: ["-NoLogo", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", WINDOWS_PROMPT_SCRIPT],
+        args: [
+          "-NoLogo",
+          "-NoProfile",
+          "-STA",
+          "-WindowStyle",
+          "Hidden",
+          "-Command",
+          WINDOWS_PROMPT_SCRIPT.replace(PROMPT_LABEL, label),
+        ],
       },
     ];
   } else if (process.platform === "darwin") {
@@ -393,14 +443,14 @@ function promptForPassword() {
         command: "osascript",
         args: [
           "-e",
-          'text returned of (display dialog "Enter env encryption password:" default answer "" with hidden answer buttons {"Cancel", "OK"} default button "OK" with title "env-secret")',
+          `text returned of (display dialog "${label}" default answer "" with hidden answer buttons {"Cancel", "OK"} default button "OK" with title "env-secret")`,
         ],
       },
     ];
   } else {
     candidates = [
-      { command: "zenity", args: ["--password", "--title", "env-secret"] },
-      { command: "kdialog", args: ["--password", "Enter env encryption password:", "--title", "env-secret"] },
+      { command: "zenity", args: ["--password", "--title", label] },
+      { command: "kdialog", args: ["--password", label, "--title", "env-secret"] },
     ];
   }
   for (const { command, args } of candidates) {
@@ -440,8 +490,16 @@ async function main() {
       if (password.length === 0) {
         throw new AutoError("Password must not be empty.", 2);
       }
+      // A new password (lock, recover) is typed twice so a typo cannot lock
+      // the user out. unlock only needs one entry: a typo fails safely.
+      if (args.command !== "unlock") {
+        const again = promptForPassword(CONFIRM_LABEL);
+        if (again !== password) throw new AutoError("Passwords do not match.", 2);
+      }
     }
-    const root = cwd();
+    const start = cwd();
+    const root = await findProjectRoot(start);
+    if (root !== start) stdout.write(`Project root: ${root}\n`);
     const api = await loadEnvSecret(root);
     if (args.command === "lock") await lockFiles(root, api, password, args.overwrite);
     if (args.command === "unlock") await unlockFiles(root, api, password, args.overwrite);

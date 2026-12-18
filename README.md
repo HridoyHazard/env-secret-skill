@@ -31,7 +31,8 @@ Works with any Agent Skills-compatible harness or model: Claude Code, OpenCode, 
 - [Using it manually without skill discovery](#using-it-manually-without-skill-discovery)
 - [How the skill protects you](#how-the-skill-protects-you)
 - [Supported files and package behavior](#supported-files-and-package-behavior)
-- [Git workflow](#git-workflow)
+- [Commit and push (GitHub workflow)](#commit-and-push-github-workflow)
+- [Manual Git commands](#manual-git-commands)
 - [Troubleshooting](#troubleshooting)
 - [Limitations and security model](#limitations-and-security-model)
 - [Repository layout](#repository-layout)
@@ -381,7 +382,8 @@ This is the default when the env var is unset. No terminal handoff is needed.
    node "<skill-dir>/auto.mjs" lock --prompt
    ```
    It stops first for explicit approval if any `.secret` file or `.env-secret-recovery.json` already exists.
-4. Type the password into the dialog on your desktop. Do not paste it into chat. The dialog masks input; the password stays in helper memory for the run only.
+4. Type the password into the dialog on your desktop. Do not paste it into chat. The dialog masks input; the password stays in helper memory for the run only. `lock` opens the dialog twice (enter, then confirm); if the two entries differ it stops with `Passwords do not match.` and writes nothing.
+   The helper also finds the project root for you: from a subfolder of a Git repository it walks up to the nearest folder that holds `.env`, `.env.local`, or a `.secret` file.
 5. The helper saves the three recovery codes to `.env-secret-recovery.json` and prints the same `Locked ...` lines as automatic mode. Back that file up to your password manager immediately. The agent reports its path only and never reads it.
 6. The agent verifies with a fresh preflight and `env-secret check`, then reports the created `.secret` files. It will not print file contents.
 7. When ready, commit only the encrypted files (and `.gitignore` if it changed):
@@ -692,7 +694,7 @@ These rules are enforced by `SKILL.md`:
 - Never print, capture, echo, or store passwords or recovery codes. The agent reports the `.env-secret-recovery.json` path only and never reads it.
 - Never overwrite without consent. Existing `.secret` files, an existing recovery file, and existing plaintext at unlock time require explicit approval; `auto.mjs` enforces this with `--overwrite`, and `recover` always requires it.
 - Never delete or rename plaintext env files automatically.
-- Never rewrite Git history, stage/commit, or hand-edit `.gitignore` without approval. `env-secret init` and `auto.mjs` may append only the exact documented ignore lines.
+- Never rewrite Git history or force-push. Stage, commit, and push only through `git.mjs` and only when you ask. `env-secret init`, `auto.mjs`, and `git.mjs` may append only the documented ignore lines.
 - Stop on failure and never report success that was not verified.
 - Never send env contents to any external service, log, or AI tool.
 
@@ -709,9 +711,65 @@ These rules are enforced by `SKILL.md`:
 
 Source-verified details, exact error messages, and crypto parameters are in [REFERENCE.md](REFERENCE.md).
 
-## Git workflow
+## Commit and push (GitHub workflow)
 
-After a verified `lock`:
+After locking, say any of:
+
+```text
+Commit and push
+Push my changes
+Commit everything and push to GitHub
+```
+
+The agent runs the bundled helper `git.mjs`. You can also run it yourself from anywhere inside the repository:
+
+```bash
+node "<skill-dir>/git.mjs" check                          # read-only report, changes nothing
+node "<skill-dir>/git.mjs" commit-push --message "Fix login redirect"
+node "<skill-dir>/git.mjs" commit-push --no-push          # commit only
+node "<skill-dir>/git.mjs" commit-push --remote upstream  # push to another remote
+```
+
+What `commit-push` does, in order. Any failed check stops the run with nothing pushed:
+
+1. Finds the repository, branch, and remote (adds `-u` on the first push). Stops on a detached HEAD or when no remote exists.
+2. Stops if a plaintext env file (`.env`, `.env.local`, `.env.production`, and so on), `.env-secret-recovery.json`, or a private key file (`*.pem`, `*.key`, `id_rsa`, ...) is already staged or tracked. Templates such as `.env.example` are allowed.
+3. Keeps `.gitignore` correct: appends `.env`, `.env.local`, `.env-secret-recovery.json`, and the exact name of any unsupported plaintext variant it finds; adds `!.env.secret` / `!.env.local.secret` if a broad pattern such as `.env*` would hide the encrypted files.
+4. Confirms each `.secret` is a valid env-secret file and stops if a plaintext env file has no encrypted copy. It also stops if `.env` is newer than `.env.secret` (the encrypted copy may be stale); lock again, or pass `--allow-stale` if the values did not change.
+5. Stages explicit file paths only (never `git add .`), then inspects the staged diff for private keys, AWS, GitHub and Slack tokens, recovery codes, the current `ENV_SECRET_PASSWORD` value, and any long value copied from a local env file. Findings show the file and rule, never the value. On a finding it unstages what it staged and stops.
+6. Commits with your `--message`, or a generic one if you give none.
+7. Re-checks every unpushed commit (including earlier local ones) for plaintext env files and secret-looking content, then runs a plain `git push` and confirms the remote branch now matches `HEAD`.
+
+It never force-pushes, pulls, rebases, rewrites history, or runs `git rm --cached` for you. If the remote has newer commits the push fails and tells you to pull or rebase yourself.
+
+Your unsupported variants (`.env.production`, `.env.development`, `.env.test`) are never encrypted by `env-secret`. They stay local and ignored, so share them another way.
+
+### Clone on another machine and unlock
+
+```bash
+git clone https://github.com/<you>/<repo>.git
+cd <repo>
+npm install                 # installs env-secret (saved as a dev dependency by lock)
+```
+
+The clone contains `.env.secret` and `.env.local.secret` but no plaintext. Then, with the skill installed on that machine, open your agent in the repository and say:
+
+```text
+Unlock my env
+```
+
+A masked password dialog opens; enter the password once. `.env` and `.env.local` are restored next to the encrypted files, and stay ignored by Git. Without the skill, run `npx env-secret unlock` in a real terminal.
+
+### Set up a new development machine
+
+1. Install Node.js 20 or newer and Git, and sign in to GitHub (SSH key or credential manager).
+2. Install the skill for your agent (see [Installation](#installation)).
+3. Clone the repository, run `npm install`, and say `Unlock my env`.
+4. Keep the password in a password manager. `.env-secret-recovery.json` is created only on the machine that ran `lock`; it is never in Git, so copy it from your password manager only if you need `recover`.
+
+## Manual Git commands
+
+If you prefer to commit by hand, after a verified `lock`:
 
 ```bash
 git add .gitignore .env.secret .env.local.secret
@@ -732,7 +790,7 @@ git commit -m "Add encrypted environment configuration"
   !.env.secret
   !.env.local.secret
   ```
-- The skill reports suggested Git commands; it does not stage or commit for you.
+- For day-to-day commits prefer `git.mjs` (see above): it runs these checks for you. The agent never stages, commits, or pushes except through `git.mjs` and only when you ask.
 
 ## Troubleshooting
 
@@ -792,13 +850,16 @@ env-secret-skill/
 ├── inspect.mjs        # Read-only preflight inspector (never prints env values)
 ├── auto.mjs           # Lock/unlock/recover helper (official API; env var or local --prompt dialog)
 ├── selftest.mjs       # Assert-based self-check for the inspector
-└── auto-selftest.mjs  # Assert-based end-to-end self-check for auto.mjs
+├── auto-selftest.mjs  # Assert-based end-to-end self-check for auto.mjs
+├── git.mjs            # Guarded commit-and-push helper (never force-pushes, never prints secrets)
+└── git-selftest.mjs   # End-to-end self-check for git.mjs and auto.mjs prompt/root detection
 ```
 
 Keep these files together when installing. `SKILL.md` refers to `inspect.mjs`, `auto.mjs`, `REFERENCE.md`, and `PORTABILITY.md` by name relative to the skill directory.
 
 ## Testing
 
+- `node git-selftest.mjs` — builds a throwaway project with fake values and a local bare Git remote, installs `env-secret@1.0.1` (needs npm and network), and checks: password confirmation (mismatch and cancel), lock from a subfolder, commit and push of encrypted files only, plaintext and recovery file never committed or pushed, blocks on staged or tracked plaintext, private key files, secret-looking content, env values copied into code, the password value, stale `.secret`, missing `.secret`, corrupt `.secret`, plaintext in earlier unpushed commits, non-fast-forward push (never forced), and unlock (wrong password, overwrite gate, restored mtime). The password-dialog checks use a fake `zenity` and run on POSIX only; they are skipped on Windows. Expect `PASS git-selftest`.
 - `node selftest.mjs` — verifies the inspector reports metadata, formats, recovery-slot counts, unsupported variants, `passwordEnvSet`, and Git ignore state without leaking seeded fake secret values. Exit 0 and `PASS` expected.
 - `node auto-selftest.mjs` — installs `env-secret@1.0.1` into a throwaway temp project (needs npm and network), then checks `auto.mjs` lock, unlock, recover, approval gates, recovery-code rotation, `--prompt` flag parsing/precedence with `ENV_SECRET_PASSWORD` set, file permissions (mode `0600` checks run on POSIX only; skipped on Windows), and that no fixture value, password, or recovery code leaks. The interactive password dialog itself is verified manually, not by this automated test. Uses fake values only and removes its temp directories. Exit 0 and `PASS auto: lock, unlock, recover; gates, rotation, no secret leaks` expected.
 - End-to-end verification against the real `env-secret@1.0.1` CLI through a Windows pseudo-terminal (manual CLI PTY test): 57/57 checks passed (lock, check, status, Git add/commit, unlock, wrong password, invalid recovery code, relock, forget recovery, final verification). Only temporary fake values were used; artifacts were removed. Details are recorded in [REFERENCE.md](REFERENCE.md).

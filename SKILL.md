@@ -1,6 +1,6 @@
 ---
 name: env-encryption
-description: Encrypt, decrypt, and check project environment files with the env-secret npm package (Argon2id + AES-256-GCM). Use when the user asks to encrypt or lock env files, secure environment variables, decrypt or unlock environment configuration, recover or reset an env encryption password, or check env encryption status.
+description: Encrypt, decrypt, and check project environment files with the env-secret npm package (Argon2id + AES-256-GCM). Use when the user asks to encrypt or lock env files, secure environment variables, decrypt or unlock environment configuration, recover or reset an env encryption password, check env encryption status, or commit and push a project whose env files are encrypted ("commit and push", "push my changes").
 ---
 
 # Environment File Encryption (env-secret)
@@ -9,12 +9,12 @@ Use the official `env-secret` npm package for every encryption operation. Never 
 
 ## Ground rules
 
-1. **Never read or print env file contents.** Do not `cat`, `Get-Content`, `type`, diff, or attach `.env`, `.env.local`, `.env.*`, or `.secret` files. Never read, print, or attach `.env-secret-recovery.json` either. Only `inspect.mjs`, `auto.mjs`, and the official `env-secret` package internals may read env or secret files, and none of the scripts print their contents.
+1. **Never read or print env file contents.** Do not `cat`, `Get-Content`, `type`, diff, or attach `.env`, `.env.local`, `.env.*`, or `.secret` files. Never read, print, or attach `.env-secret-recovery.json` either. Only `inspect.mjs`, `auto.mjs`, `git.mjs` (which compares staged text against env values to catch leaks), and the official `env-secret` package internals may read env or secret files, and none of the scripts print their contents.
 2. **Never run interactive `env-secret lock`, `unlock`, or `forget` yourself.** They require a real TTY for a hidden password prompt and fail otherwise; `lock` also prints recovery codes. Always use `auto.mjs` instead: it uses `ENV_SECRET_PASSWORD` when set, or with `--prompt` opens a local masked password dialog on the user's desktop. Never ask for the password in chat and never set or pass a secret value yourself. Hand off the interactive CLI only when no local prompt is available and the user has a real terminal.
 3. **Never print, capture, echo, or store passwords or recovery codes.** Only `auto.mjs` reads the `ENV_SECRET_PASSWORD` value (the preflight only checks whether it is set) or the password entered in its local dialog, and writes recovery codes to `.env-secret-recovery.json`; report the recovery file path only. Do not redirect, tee, or log the output of interactive commands.
 4. **Never overwrite without consent.** `unlock` overwrites existing plaintext; `lock` replaces existing `.secret` files and rotates recovery codes. `auto.mjs` requires `--overwrite` for existing `.secret` files or `.env-secret-recovery.json` (lock), existing plaintext at unlock, and always for `recover`. Get explicit user approval before passing `--overwrite`.
 5. **Never delete or rename plaintext env files automatically.** `lock` leaves them in place; that is expected.
-6. **Never change Git history, stage, commit, or hand-edit `.gitignore` without approval.** `env-secret init` and `auto.mjs` may append only the exact documented `.gitignore` lines; never stage or commit `.env-secret-recovery.json`. Report suggested Git commands instead.
+6. **Never rewrite Git history or force-push. Stage, commit, and push only through `git.mjs`, and only when the user asks (for example "commit and push").** Never run `git add .`, `git add -A`, `git add -f`, `git push --force`, `git rm --cached`, `git reset --hard`, or any history rewrite yourself, and never work around a `git.mjs` stop with manual Git commands. `env-secret init`, `auto.mjs`, and `git.mjs` may append only the documented `.gitignore` lines (`.env`, `.env.local`, `.env-secret-recovery.json`, exact names of unsupported plaintext variants, and `!.env.secret` / `!.env.local.secret` exceptions). Never stage or commit `.env-secret-recovery.json`.
 7. **If a step fails, stop.** Never report success you did not verify.
 8. **Never send env contents to any external service, log, or AI tool.**
 
@@ -49,6 +49,9 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite] [--prompt]
 ```
 
 - **Password source:** `ENV_SECRET_PASSWORD` when set (it takes precedence over `--prompt`); otherwise pass `--prompt` to open a local masked password dialog on the user's desktop (Windows PowerShell form, macOS `osascript`, Linux `zenity`/`kdialog`). Tell the user a dialog will open and to enter the password there, never in chat. The helper never accepts a password argument and never prompts in chat. If the variable is missing without `--prompt`, it prints `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` and exits 2 without touching files. Prompt failures print `Error: Password prompt cancelled or unavailable.` (exit 2) or, when no prompt tool exists, `Error: Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.` (exit 2); an empty entry prints `Error: Password must not be empty.` (exit 2).
+- **Project root:** inside a Git work tree the helper walks up from the current directory to the repository root and uses the nearest folder holding `.env`, `.env.local`, or a matching `.secret` file (so it works from a subfolder). Outside a repository, or when nothing is found, it uses the current directory. It prints `Project root: <path>` when that differs from the current directory. It never looks above the repository root and never looks inside `node_modules`.
+- **Password confirmation:** with `--prompt`, `lock` and `recover` (which set a new password) open the dialog twice, "Enter" then "Confirm"; a mismatch prints `Error: Passwords do not match.` (exit 2) and writes nothing. `unlock` asks once because a typo only fails safely. With `ENV_SECRET_PASSWORD` set there is no dialog and no confirmation.
+- **Restored mtime:** `unlock` gives each restored plaintext file the mtime of its `.secret`, so a later edit shows up as "plaintext newer than encrypted" and `git.mjs` can flag a stale encrypted copy.
 - **Crypto:** the helper loads the project-local `env-secret` package (never from the skill folder) and uses its official programmatic API for encryption, decryption, format parsing, and recovery slots. If `env-secret` is not installed in the project it prints `Error: env-secret is not installed in this project. Install it first (for example: npm install --save-dev env-secret).` and exits 1; install it per the package manager table first.
 - **Writes:** all `.secret` files and `.env-secret-recovery.json` are written atomically (temp file in the same directory with mode `0600`, fsync, rename; Windows mode bits are nominal). The helper appends only the missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json`, preserving all existing content.
 - **Recovery file:** `.env-secret-recovery.json` at the project root, JSON `{ "version": 1, "createdAt": "<ISO-8601>", "codes": [3 unique envsecret-... strings] }`. It contains the three recovery codes in plaintext on disk (not encrypted), mode `0600` on POSIX. The helper gitignores it; the user must back it up to a password manager. Never commit, read, print, or ask for it; report its path only. Losing both the password and the recovery file/codes makes decryption impossible.
@@ -69,6 +72,17 @@ node "<skill-dir>/inspect.mjs"
 Key fields: `nodeOk`, `packageManager`, `passwordEnvSet`, `envSecret.{installed,version,declaredInPackageJson}`, `git.isRepo`, `files[]` (each with `plain.{exists,bytes,mtime}`, `encrypted.{exists,format,recoverySlots,bytes,mtime}`, `ignored`, `tracked`, `secretIgnored`, `secretTracked`), `unsupported[]`, `gitignore`, `agentTty`, `checkWouldPass`, `warnings`.
 
 `passwordEnvSet` is a presence-only boolean: true only when `ENV_SECRET_PASSWORD` is a non-empty string in the agent shell. True means automatic mode is available; it does not prove the password is correct. When false, use prompt mode (`--prompt` local password dialog); fall back to manual mode only if no local prompt is available. Do not dump raw JSON at the user; summarize it.
+
+## On load: start automatically
+
+When the user loads or names the skill without a specific verb ("use the env-encryption skill", "secure my env"), do not ask which workflow. Run Step 0 from the intended project root, then pick from the report:
+
+- Plaintext exists and no `.secret` exists: run the **encrypt / lock** workflow (install `env-secret` first if needed).
+- `.secret` exists and no plaintext exists: report that the environment is already encrypted and offer **unlock**. Do not re-lock.
+- Both exist: the environment is already encrypted. Do not re-lock. Say so, and say that re-locking after editing `.env` needs `--overwrite` and the user's approval because it rotates recovery codes.
+- Neither exists: report that there is nothing to encrypt and that only `.env` and `.env.local` are supported.
+
+Ask the user only where a gate below requires approval.
 
 ## Workflow: encrypt / lock
 
@@ -98,7 +112,7 @@ Trigger phrases: "encrypt my environment files", "lock my .env", "secure my envi
       node "<skill-dir>/auto.mjs" lock
       ```
       Add `--overwrite` only after explicit approval from step 7. On success the helper prints one `Locked <plaintext> -> <secret> (v2, 3 recovery slots, <bytes> bytes)` line per file and ends with `Recovery codes saved to .env-secret-recovery.json (back it up; do not commit; do not read it in chat).` If it fails, report the actual error and stop. If it says existing files would be replaced, ask for explicit approval from step 7, then re-run with `--overwrite`. Never pass `--overwrite` unilaterally.
-    - **`false` (prompt by default):** tell the user a local masked password dialog will open on their desktop, then run from the project root:
+    - **`false` (prompt by default):** tell the user a local masked password dialog will open on their desktop twice (enter the password, then confirm it), then run from the project root:
       ```bash
       node "<skill-dir>/auto.mjs" lock --prompt
       ```
@@ -154,6 +168,32 @@ Trigger phrases: "decrypt my environment files", "unlock my environment configur
    - `check` still exits 0.
    - Never display decrypted contents. If verification fails, report and stop.
 8. Report what was restored, remind that plaintext is gitignored, and do not delete or commit anything.
+
+## Workflow: commit and push
+
+Trigger phrases: "commit and push", "push my changes", "commit everything and push to GitHub", "commit my changes".
+
+The helper is `git.mjs`, beside this SKILL.md. Run it from anywhere inside the repository. It finds the repository root itself.
+
+1. Run the read-only check first:
+   ```bash
+   node "<skill-dir>/git.mjs" check
+   ```
+   It reports branch and remote, whether plaintext env files, recovery files, or private keys are staged or tracked, `.gitignore` state, whether each `.secret` is a valid env-secret file, and how many files would be staged. It changes nothing. If it exits non-zero, stop, explain the printed reason, and fix only what the user approves.
+2. If it says a plaintext env file has no matching `.secret`, or that the `.secret` may be out of date (the plaintext is newer), stop and run the **encrypt / lock** workflow first (re-locking needs `--overwrite` approval). Use `--allow-stale` only after the user confirms the env values did not change.
+3. Write a one-line imperative commit message from the change list (`git status --short` and `git diff --stat`; never run a content diff on env files). Never include secret values.
+4. Run:
+   ```bash
+   node "<skill-dir>/git.mjs" commit-push --message "<message>"
+   ```
+   Add `--no-push` to commit only, or `--remote <name>` to push elsewhere. Without `--message` it writes a generic one. The helper:
+   - appends missing `.gitignore` lines (`.env`, `.env.local`, `.env-secret-recovery.json`, unsupported plaintext variants like `.env.production`) and adds `!.env.secret` / `!.env.local.secret` if a broad pattern such as `.env*` hides the encrypted files;
+   - stops if any plaintext env file, recovery file, or private key file is already staged, tracked, or sitting in an unpushed commit;
+   - checks each `.secret` is valid, and stops if a plaintext file has no `.secret`;
+   - stages explicit paths only (never `git add .`), then scans the staged diff for private keys, cloud tokens, recovery codes, the current `ENV_SECRET_PASSWORD` value, and any value copied from a local env file. Findings name the file and rule, never the value. On a finding it unstages what it staged and stops;
+   - commits, re-checks everything about to be pushed (including earlier local commits), then runs a plain `git push` (adds `-u` the first time) and confirms the remote-tracking branch matches `HEAD`.
+5. Report the commit hash, branch, remote, and number of files. If it stopped, give the exact reason and the fix. Never retry with a force flag, never bypass a stop with `git add -f` or manual commits, and never run `git rm --cached` or history rewrites without explicit approval.
+6. A rejected push (`The remote has commits you do not have`) means someone else pushed. Tell the user to pull or rebase; never force-push.
 
 ## Workflow: recover password or rotate recovery codes
 
@@ -226,11 +266,19 @@ Stop on any failure; report the actual message; never continue as if it worked.
 | `Environment configuration check failed.` (exit 1) | `check` failed: no `.secret`, an invalid `.secret`, or `.env`/`.env.local` not ignored by exact lines. | Use `inspect.mjs` warnings to identify the condition, fix it, re-check. |
 | `Operation failed.` (exit 1) | Unexpected internal error. | Re-run the CLI; report without `--debug`. Never paste env contents into the report. |
 | `npm install` fails | Network/registry or Node version issue. | Report the error; confirm Node 20+; do not substitute another package. |
-| `.secret` is ignored by Git | A broad `.gitignore` pattern such as `.env*` hides it. | Add `!.env.secret` / `!.env.local.secret` exceptions with approval, or narrow the pattern. |
+| `.secret` is ignored by Git | A broad `.gitignore` pattern such as `.env*` hides it. | `git.mjs commit-push` adds `!.env.secret` / `!.env.local.secret` exceptions itself; otherwise add them or narrow the pattern. |
+| `Error: Passwords do not match.` (exit 2) | `auto.mjs --prompt` confirmation differed from the first entry. Nothing was written. | Re-run and type the same password twice. |
+| `Error: Sensitive files are already staged / tracked ...` (`git.mjs`, exit 1) | A plaintext env file, recovery file, or private key is in the index or in `HEAD`. Nothing was committed. | Report the paths. With approval the user runs `git restore --staged -- <path>` (staged) or `git rm --cached -- <path>` (tracked), then rotates any secret that was committed. |
+| `Error: Secret-looking content in the staged diff` (`git.mjs`, exit 1) | The staged diff contains a key, token, recovery code, the env password, or a value from a local env file. Staged paths were unstaged. | Remove the secret from the file, or move it to `.env`, then retry. |
+| `Error: .env was modified after .env.secret ...` (`git.mjs`, exit 1) | The plaintext is newer than its encrypted copy, so the committed `.secret` may be stale. | Re-lock with `--overwrite` after approval, or pass `--allow-stale` if the values did not change. |
+| `Error: Unpushed commits contain sensitive files` (`git.mjs`, exit 1) | An earlier local commit includes plaintext env files. Nothing was pushed. | The user must fix history themselves; never rewrite it for them without explicit approval. |
+| `Error: git push failed` ... `nothing was force-pushed` (`git.mjs`, exit 1) | The remote has newer commits. | Pull or rebase, then run commit and push again. |
 
 ## Limitations to state when relevant
 
-- Only `.env` and `.env.local` are supported.
+- Only `.env` and `.env.local` are supported. Other plaintext variants (`.env.production`, `.env.development`, `.env.test`) are reported and ignored by Git, never encrypted and never pushed, so they must be shared another way.
+- `git.mjs` is a guard, not a guarantee. Its content scan uses fixed patterns plus the values in local env files, so it can miss unusual secrets and can flag a harmless long value copied from `.env`. Stale-copy detection relies on file modification times and is skipped by `--allow-stale`.
+- `git.mjs` never creates remotes, never pulls or rebases, and never rewrites history.
 - There is no separate key file. `env-secret` stores neither the password nor recovery codes; the password exists in the user's password manager, memory, `ENV_SECRET_PASSWORD` (for automatic mode), or only transiently in `auto.mjs` memory after the local `--prompt` dialog. `auto.mjs` never writes the password to disk. Recovery slots are embedded in each `.secret`, and automatic/prompt mode also saves the plaintext recovery codes in `.env-secret-recovery.json`.
 - `ENV_SECRET_PASSWORD` is visible to same-user processes, child processes, and CI runners/logs that expose environment variables. It is not stored by env-secret or `auto.mjs`; the user sets and rotates it outside chat. With `--prompt`, the password is typed into a local masked dialog and never enters chat, command arguments, or shell history; it stays in helper memory for the run. The local dialog needs a desktop GUI session (Windows PowerShell; macOS `osascript`; Linux `zenity` or `kdialog`).
 - `.env-secret-recovery.json` contains all three recovery codes in plaintext on disk (not encrypted). Only filesystem permissions (mode `0600` on POSIX; mode bits are nominal on Windows) and `.gitignore` protect it. Back it up to a password manager; never commit, share, or paste it, and never read it in chat.
