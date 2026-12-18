@@ -104,4 +104,5 @@ EXIT=0
 
 - Added test coverage: unknown flags exit 2 and usage documents `--prompt`; re-lock uses `--overwrite --prompt` with `ENV_SECRET_PASSWORD` set, proving flag parsing and env-var precedence without opening a dialog.
 - Prompt dialog mechanics verified separately with an offscreen WinForms form auto-filled and auto-closed through the same `powershell.exe -Command` path used by `auto.mjs`: exit 0, stdout round-tripped exactly, stderr empty. The real interactive dialog is not automated (no human typing in CI).
-- Commit: `b7b8d8b` — `feat: prompt for the env password in a local dialog`.
+- Visibility regression found and fixed: Node's `windowsHide` option made the WinForms window invisible (`Visible` property true, Win32 `IsWindowVisible` false). The Windows prompt now omits `windowsHide` and uses `-WindowStyle Hidden`; the Win32 visibility check then passed (`apiVisible=True`).
+- Commit: `b7b8d8b` — `feat: prompt for the env password in a local dialog`; visibility fix follows.

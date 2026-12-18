@@ -384,7 +384,7 @@ function promptForPassword() {
     candidates = [
       {
         command: "powershell.exe",
-        args: ["-NoLogo", "-NoProfile", "-STA", "-Command", WINDOWS_PROMPT_SCRIPT],
+        args: ["-NoLogo", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", WINDOWS_PROMPT_SCRIPT],
       },
     ];
   } else if (process.platform === "darwin") {
@@ -404,9 +404,9 @@ function promptForPassword() {
     ];
   }
   for (const { command, args } of candidates) {
+    // Do not pass windowsHide here: on Windows it hides the WinForms dialog too.
     const result = spawnSync(command, args, {
       encoding: "utf8",
-      windowsHide: true,
       timeout: 5 * 60 * 1000,
     });
     if (result.error?.code === "ENOENT") continue;
