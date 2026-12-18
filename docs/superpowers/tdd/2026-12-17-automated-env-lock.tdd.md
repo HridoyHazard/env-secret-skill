@@ -83,3 +83,25 @@ EXIT=0
   - `6448e0c` — `docs: update README and reference for automated env lock mode` (Task 6)
   - `fffa7cf` — `docs: fix automated mode accuracy in README and reference` (Task 6 fix)
   - The TDD evidence commit containing this document follows `fffa7cf`.
+
+## Follow-up: local password prompt mode (2026-12-18)
+
+User follow-up: when the skill is invoked, ask for the password directly instead of requiring `ENV_SECRET_PASSWORD` or an external TTY.
+
+- Change: `auto.mjs` accepts `--prompt`. A non-empty `ENV_SECRET_PASSWORD` still wins; otherwise the helper opens a local masked dialog (Windows PowerShell WinForms, macOS `osascript` hidden answer, Linux `zenity`/`kdialog`). Password is never accepted as an argument, never asked in chat, never printed/logged/written to disk, and lives only in helper memory for the run. `--prompt` combines with `--overwrite`; usage string updated.
+- Skill/workflow change: when `passwordEnvSet` is false, the agent runs `auto.mjs ... --prompt` instead of handing off the TTY-only CLI; manual handoff remains only when no local password dialog is available.
+- Validation run from the repo root (actual observed output):
+
+```text
+$ node selftest.mjs
+PASS inspect: no plaintext leak, metadata, variants, gitignore, readiness
+EXIT=0
+
+$ node auto-selftest.mjs
+PASS auto: lock, unlock, recover; gates, rotation, no secret leaks
+EXIT=0
+```
+
+- Added test coverage: unknown flags exit 2 and usage documents `--prompt`; re-lock uses `--overwrite --prompt` with `ENV_SECRET_PASSWORD` set, proving flag parsing and env-var precedence without opening a dialog.
+- Prompt dialog mechanics verified separately with an offscreen WinForms form auto-filled and auto-closed through the same `powershell.exe -Command` path used by `auto.mjs`: exit 0, stdout round-tripped exactly, stderr empty. The real interactive dialog is not automated (no human typing in CI).
+- Commit: `b7b8d8b` — `feat: prompt for the env password in a local dialog`.
