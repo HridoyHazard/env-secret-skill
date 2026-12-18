@@ -1,6 +1,6 @@
 # Portability guide
 
-`env-encryption` is plain Markdown plus Node.js scripts. It is not tied to OpenCode or any model vendor. Any agent that supports the Agent Skills open standard (`SKILL.md` frontmatter) and can run shell commands can use the full workflow: automated when `ENV_SECRET_PASSWORD` is set in its environment, manual otherwise. Chat-only models can follow it in manual mode.
+`env-encryption` is plain Markdown plus Node.js scripts. It is not tied to OpenCode or any model vendor. Any agent that supports the Agent Skills open standard (`SKILL.md` frontmatter) and can run shell commands can use the full workflow: automatic when `ENV_SECRET_PASSWORD` is set in its environment, a local masked password dialog (`--prompt`) when a desktop GUI is available, and manual fallback otherwise. Chat-only models can follow it in manual mode.
 
 ## Skill directories
 
@@ -101,7 +101,9 @@ When `ENV_SECRET_PASSWORD` is set in the environment the agent shell inherits (y
 node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 ```
 
-The helper reads the password only from `ENV_SECRET_PASSWORD`, uses the project-local `env-secret` package's official API for all encryption, decryption, and recovery, writes outputs atomically, never prints secrets, and saves recovery codes to gitignored `.env-secret-recovery.json` (back it up). `--overwrite` is passed only after you explicitly approve. When `ENV_SECRET_PASSWORD` is unset or empty, the agent falls back to manual mode below and tells you how to enable automatic mode instead if you have no terminal: set `ENV_SECRET_PASSWORD` in the environment the agent inherits and start a new agent session. Chat-only surfaces always use manual mode.
+When `ENV_SECRET_PASSWORD` is unset or empty, the agent adds `--prompt`; the helper opens a local masked password dialog on your desktop (Windows PowerShell form, macOS `osascript`, Linux `zenity`/`kdialog`), so no TTY is needed and the password never enters chat. If no local prompt is available (chat-only or headless surfaces), the agent falls back to manual mode below.
+
+The helper reads the password from `ENV_SECRET_PASSWORD` or the local `--prompt` dialog, uses the project-local `env-secret` package's official API for all encryption, decryption, and recovery, writes outputs atomically, never prints secrets, and saves recovery codes to gitignored `.env-secret-recovery.json` (back it up). `--overwrite` is passed only after you explicitly approve. Chat-only surfaces always use manual mode.
 
 ## Manual mode for chat-only models
 
@@ -120,14 +122,15 @@ You run `lock`, `unlock`, and `forget` in your own terminal at the project root.
 
 - Node.js 20 or newer for `inspect.mjs`, `auto.mjs`, and the `env-secret` CLI.
 - Git for the ignore/tracking safety checks.
-- Manual mode: a real interactive terminal for `lock`, `unlock`, and `forget` (the agent hands these commands to you).
 - Automatic mode: an agent with shell and file access, `env-secret` installed in the project (the agent handles install), and `ENV_SECRET_PASSWORD` set in your environment or CI secret and visible to the agent shell (restart the agent after setting it). `auto.mjs` saves recovery codes to gitignored `.env-secret-recovery.json`; back it up. Never paste the env var value or recovery codes into chat.
+- Prompt mode (`--prompt`): an agent with shell and file access, `env-secret` installed in the project, and a desktop GUI session with a supported prompt tool (Windows PowerShell, macOS `osascript`, Linux `zenity` or `kdialog`). The password is typed into a local masked dialog and never enters chat.
+- Manual fallback: a real interactive terminal for `lock`, `unlock`, and `forget` (the agent hands these commands to you). Use only when no local password dialog is available.
 - Chat-only tools can only guide.
 
 ## What "works everywhere" means
 
 - The instructions, frontmatter, and scripts are portable across the Agent Skills format and across model vendors.
 - Discovery is per tool: each harness reads its own skill directory from the table above.
-- Local execution is per tool: coding agents and desktop apps with shell access can run automated or manual mode; web chat surfaces cannot and use manual mode.
-- Automation availability depends on `ENV_SECRET_PASSWORD` reaching the agent shell; the skill uses no vendor-specific keychain or config.
+- Local execution is per tool: coding agents and desktop apps with shell access can run automatic, prompt, or manual mode; web chat surfaces cannot and use manual mode.
+- Automation uses `ENV_SECRET_PASSWORD` when it reaches the agent shell, or a local `--prompt` password dialog otherwise (when a desktop GUI is available); the skill uses no vendor-specific keychain or config.
 - The encryption itself is always `env-secret`, whichever model or harness drives it.

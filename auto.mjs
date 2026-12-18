@@ -2,6 +2,7 @@
 // Automated lock helper for the env-encryption skill.
 // Drives the project-local env-secret API instead of its interactive CLI.
 // Never prints file contents, the password, or recovery-code values.
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { open, access, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -12,7 +13,7 @@ import { pathToFileURL } from "node:url";
 const ENV_FILES = [".env", ".env.local"];
 const RECOVERY_FILE = ".env-secret-recovery.json";
 const IGNORE_LINES = [".env", ".env.local", RECOVERY_FILE];
-const USAGE = "Usage: node auto.mjs <lock|unlock|recover> [--overwrite]";
+const USAGE = "Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]";
 
 const secretName = (name) => `${name}.secret`;
 
@@ -93,13 +94,18 @@ function countRecoverySlots(text) {
 }
 
 function parseArgs(argv) {
-  const [command, flag] = argv;
+  const [command, ...flags] = argv;
   if (command !== "lock" && command !== "unlock" && command !== "recover") {
     throw new AutoError(USAGE, 2);
   }
-  if (argv.length === 1) return { command, overwrite: false };
-  if (argv.length === 2 && flag === "--overwrite") return { command, overwrite: true };
-  throw new AutoError(USAGE, 2);
+  let overwrite = false;
+  let prompt = false;
+  for (const flag of flags) {
+    if (flag === "--overwrite" && !overwrite) overwrite = true;
+    else if (flag === "--prompt" && !prompt) prompt = true;
+    else throw new AutoError(USAGE, 2);
+  }
+  return { command, overwrite, prompt };
 }
 
 function buildRecoveryFile(codes) {
@@ -330,6 +336,91 @@ async function recoverFiles(root, api, password, overwrite) {
   );
 }
 
+const WINDOWS_PROMPT_SCRIPT = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'env-secret password'
+$form.ClientSize = New-Object System.Drawing.Size(380, 110)
+$form.StartPosition = 'CenterScreen'
+$form.TopMost = $true
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$label = New-Object System.Windows.Forms.Label
+$label.Text = 'Enter env encryption password:'
+$label.AutoSize = $true
+$label.Location = New-Object System.Drawing.Point(12, 15)
+$form.Controls.Add($label)
+$box = New-Object System.Windows.Forms.TextBox
+$box.UseSystemPasswordChar = $true
+$box.Location = New-Object System.Drawing.Point(12, 42)
+$box.Width = 356
+$form.Controls.Add($box)
+$ok = New-Object System.Windows.Forms.Button
+$ok.Text = 'OK'
+$ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+$ok.Location = New-Object System.Drawing.Point(212, 76)
+$form.Controls.Add($ok)
+$cancel = New-Object System.Windows.Forms.Button
+$cancel.Text = 'Cancel'
+$cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+$cancel.Location = New-Object System.Drawing.Point(295, 76)
+$form.Controls.Add($cancel)
+$form.AcceptButton = $ok
+$form.CancelButton = $cancel
+$form.Add_Shown({ $box.Focus() })
+if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+  [Console]::Out.Write($box.Text)
+} else {
+  exit 2
+}
+`.trim();
+
+function promptForPassword() {
+  let candidates;
+  if (process.platform === "win32") {
+    candidates = [
+      {
+        command: "powershell.exe",
+        args: ["-NoLogo", "-NoProfile", "-STA", "-Command", WINDOWS_PROMPT_SCRIPT],
+      },
+    ];
+  } else if (process.platform === "darwin") {
+    candidates = [
+      {
+        command: "osascript",
+        args: [
+          "-e",
+          'text returned of (display dialog "Enter env encryption password:" default answer "" with hidden answer buttons {"Cancel", "OK"} default button "OK" with title "env-secret")',
+        ],
+      },
+    ];
+  } else {
+    candidates = [
+      { command: "zenity", args: ["--password", "--title", "env-secret"] },
+      { command: "kdialog", args: ["--password", "Enter env encryption password:", "--title", "env-secret"] },
+    ];
+  }
+  for (const { command, args } of candidates) {
+    const result = spawnSync(command, args, {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5 * 60 * 1000,
+    });
+    if (result.error?.code === "ENOENT") continue;
+    if (result.error || result.status !== 0) {
+      throw new AutoError("Password prompt cancelled or unavailable.", 2);
+    }
+    return (result.stdout ?? "").replace(/\r?\n$/, "");
+  }
+  throw new AutoError(
+    "Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.",
+    2,
+  );
+}
+
 async function main() {
   try {
     const args = parseArgs(process.argv.slice(2));
@@ -337,12 +428,18 @@ async function main() {
     if (!Number.isInteger(nodeMajor) || nodeMajor < 20) {
       throw new AutoError("Node.js 20 or newer is required.", 1);
     }
-    const password = process.env.ENV_SECRET_PASSWORD;
+    let password = process.env.ENV_SECRET_PASSWORD;
     if (typeof password !== "string" || password.length === 0) {
-      throw new AutoError(
-        "Missing ENV_SECRET_PASSWORD. Set it in your environment before running.",
-        2,
-      );
+      if (!args.prompt) {
+        throw new AutoError(
+          "Missing ENV_SECRET_PASSWORD. Set it in your environment before running.",
+          2,
+        );
+      }
+      password = promptForPassword();
+      if (password.length === 0) {
+        throw new AutoError("Password must not be empty.", 2);
+      }
     }
     const root = cwd();
     const api = await loadEnvSecret(root);

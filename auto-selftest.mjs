@@ -132,6 +132,13 @@ try {
     assert.ok(!(await exists(join(projectDir, RECOVERY_FILE))), `${label} password must not write a recovery file`);
   }
 
+  // 1b. Bad arguments reject and document --prompt in usage.
+  const badArgs = runAuto(["lock", "--bogus"], PASSWORD);
+  assert.equal(badArgs.status, 2, "unknown flag must exit 2");
+  assert.ok(/--prompt/.test(badArgs.stderr), "usage must document --prompt");
+  assertNoLeak(badArgs);
+  assert.ok(!(await exists(join(projectDir, ".env.secret"))), "bad arguments must not write a secret");
+
   // 2. Project without env-secret installed.
   await writeFile(join(emptyDir, ".env"), ENV_TEXT);
   const emptyEnvBefore = await snap(join(emptyDir, ".env"));
@@ -206,9 +213,9 @@ try {
     assertSameSnap(secretBefore[name], await snap(join(projectDir, name)), `${name} after blocked re-lock`);
   }
 
-  // 6. Re-lock with --overwrite rotates codes and files.
-  const relockOverwrite = runAuto(["lock", "--overwrite"], PASSWORD);
-  assert.equal(relockOverwrite.status, 0, "re-lock with --overwrite must exit 0");
+  // 6. Re-lock with --overwrite rotates codes and files; --prompt accepts env password without a dialog.
+  const relockOverwrite = runAuto(["lock", "--overwrite", "--prompt"], PASSWORD);
+  assert.equal(relockOverwrite.status, 0, "re-lock with --overwrite --prompt and env password must exit 0");
   const codes2 = await readRecoveryCodes();
   assert.ok(codes2.every((code) => !codes1.includes(code)), "re-lock must rotate all recovery codes");
   assertNoLeak(relockOverwrite, [...codes1, ...codes2]);

@@ -45,8 +45,9 @@ You ask your AI agent to lock, unlock, or check your env files. The skill tells 
 2. Install `env-secret` with the project's own package manager if needed.
 3. Prepare `.gitignore` and flag risks such as tracked plaintext, ignored `.secret` files, existing `.secret` files, and unsupported `.env.*` variants.
 4. Lock, unlock, or recover:
-   - **Automatic mode** — when `ENV_SECRET_PASSWORD` is set in the environment the agent inherits, the agent runs the bundled non-interactive helper, `node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]`. The helper uses the official `env-secret` programmatic API, writes `.secret`, restored plaintext, and recovery-file outputs atomically (while appending `.gitignore` with a plain write), and saves the three recovery codes to a gitignored `.env-secret-recovery.json` that you must back up and the agent never reads.
-   - **Manual mode** — when the variable is unset or empty, the agent hands you the exact interactive `env-secret` command to run in your own terminal, because `lock`, `unlock`, and `forget` require a real TTY for password prompts and (for `lock`) print recovery codes. If you cannot use a real terminal, set `ENV_SECRET_PASSWORD` in the environment the agent inherits and start a new agent session; automatic mode then runs without a TTY.
+   - **Automatic mode** — when `ENV_SECRET_PASSWORD` is set in the environment the agent inherits, the agent runs the bundled helper, `node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]`. The helper uses the official `env-secret` programmatic API, writes `.secret`, restored plaintext, and recovery-file outputs atomically (while appending `.gitignore` with a plain write), and saves the three recovery codes to a gitignored `.env-secret-recovery.json` that you must back up and the agent never reads.
+   - **Prompt mode** — when `ENV_SECRET_PASSWORD` is unset, the agent runs the same helper with `--prompt`. A local masked password dialog opens on your desktop (Windows PowerShell form, macOS `osascript`, Linux `zenity`/`kdialog`), so no real TTY is needed and the password never enters chat, command arguments, or shell history. You can also set `ENV_SECRET_PASSWORD` for unattended runs.
+   - **Manual fallback** — if no local password dialog is available (for example chat-only or headless surfaces), the agent hands you the exact interactive `env-secret` command to run in your own terminal, because `lock`, `unlock`, and `forget` require a real TTY for password prompts and (for `lock`) print recovery codes.
 5. Verify the result with `node inspect.mjs` and `env-secret check`.
 6. Report exactly what happened and the Git commands you may want to run next.
 
@@ -63,34 +64,36 @@ Supported file mappings (the complete scope of `env-secret`):
 
 - **Node.js 20 or newer** for `inspect.mjs`, `auto.mjs`, and the `env-secret` CLI.
 - **Git** (recommended) for ignore/tracking checks and committing encrypted files.
-- **`ENV_SECRET_PASSWORD` in your shell or system environment (or a CI secret)** for automatic mode. It must be visible to the agent shell and must never be pasted into chat.
-- **A real interactive terminal** for manual-mode `lock`, `unlock`, and `forget`. These commands fail in agent shells or other non-TTY environments.
+- **`ENV_SECRET_PASSWORD` in your shell or system environment (or a CI secret)** for unattended automatic mode. Optional when you can use the local `--prompt` password dialog. It must be visible to the agent shell and must never be pasted into chat.
+- **A desktop GUI session** for prompt mode (`--prompt`): Windows PowerShell, macOS `osascript`, or Linux `zenity`/`kdialog`.
+- **A real interactive terminal** only for manual-fallback `lock`, `unlock`, and `forget`. These commands fail in agent shells or other non-TTY environments.
 - **An Agent Skills-compatible agent with shell/file access** for the full workflow, or any chat model for manual guidance.
 
 No global installation of `env-secret` is needed. The skill installs it into each project that uses it.
 
 ## Automatic mode
 
-Automatic mode lets the agent lock, unlock, and recover env files itself, without a TTY handoff, by running the bundled helper `auto.mjs`.
+Automatic and prompt modes let the agent lock, unlock, and recover env files itself, without a TTY handoff, by running the bundled helper `auto.mjs`.
 
 ### Enable and disable
 
-- Set `ENV_SECRET_PASSWORD` in the environment the agent inherits — your shell profile, harness environment, or CI secret — before starting the agent in the project. Restart the agent after changing it so new sessions inherit the value. Automatic mode is available only when the preflight reports `passwordEnvSet: true`.
-- Unset it or set it to an empty string to fall back to manual mode. Nothing else changes.
-- The value is inherited by the agent shell; the agent never prints it. It is visible to same-user processes, child processes, and CI runners or logs that expose environment variables.
-- Never paste the value into chat, an issue, or a commit. For CI and shared agent sessions, use the platform's secret store.
+- Set `ENV_SECRET_PASSWORD` in the environment the agent inherits — your shell profile, harness environment, or CI secret — before starting the agent in the project. Restart the agent after changing it so new sessions inherit the value. Automatic mode is available when the preflight reports `passwordEnvSet: true`.
+- When it is unset or empty, the agent uses `--prompt`: a local masked password dialog asks for the password. The password is not written to disk, command arguments, shell history, or chat; it exists only in helper memory for the run. Prompt mode needs a desktop GUI session and the platform prompt tool (Windows PowerShell, macOS `osascript`, Linux `zenity` or `kdialog`).
+- If no local prompt is available, the skill falls back to manual fallback mode. Nothing else changes.
+- The env var value is inherited by the agent shell; the agent never prints it. It is visible to same-user processes, child processes, and CI runners or logs that expose environment variables.
+- Never paste the value into chat, an issue, or a commit. For CI and shared agent sessions, use the platform's secret store or `--prompt`.
 
 ### Helper usage
 
 From the project root:
 
 ```bash
-node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
+node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite] [--prompt]
 ```
 
 - The helper resolves `env-secret` from the project (`createRequire` on the project's `package.json`), never from the skill folder, and uses only the package's official programmatic API for encryption, decryption, format parsing, and recovery slots. It never reimplements cryptography.
 - It requires Node.js 20 or newer and a project where `env-secret` is installed (`npm install --save-dev env-secret` or the matching package-manager command).
-- The password comes only from `ENV_SECRET_PASSWORD`. There is no password argument and no prompt. If the variable is missing or empty, the helper exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` and touches no files.
+- The password comes from `ENV_SECRET_PASSWORD` when set (it takes precedence over `--prompt`); otherwise `--prompt` opens the local masked dialog. There is no password argument and no chat prompt. If the variable is missing without `--prompt`, the helper exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` and touches no files. Prompt failures exit 2 with `Error: Password prompt cancelled or unavailable.` (or `Error: Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.` when no prompt tool exists); an empty entry exits 2 with `Error: Password must not be empty.`
 - `.secret`, restored plaintext, and recovery-file writes are atomic (staged temp file in the target directory, mode `0600`, fsync, rename). `.gitignore` is appended with a plain `writeFile` instead (mode `0644` when created, no fsync or rename). Windows mode bits are nominal.
 - The helper appends only the missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json`; existing content is preserved.
 
@@ -103,7 +106,7 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 ```
 
 - The codes are stored in plaintext (not encrypted). The file is written with mode `0600` on POSIX; Windows mode bits are nominal.
-- The helper adds it to `.gitignore`. It is the only saved copy of the codes in automatic mode, so back it up to your password manager. Never commit, share, or paste it, and never ask the agent to read it in chat — the agent reports its path only.
+- The helper adds it to `.gitignore`. It is the only saved copy of the codes in automatic/prompt mode, so back it up to your password manager. Never commit, share, or paste it, and never ask the agent to read it in chat — the agent reports its path only.
 - Losing both the password and the recovery file/codes makes decryption impossible.
 
 ### Approval gates
@@ -112,7 +115,7 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite]
 |---|---|---|
 | `lock` | Fails if a matching `.secret` or `.env-secret-recovery.json` already exists | Re-running replaces those files and issues new recovery codes; old codes stop working. Add `--overwrite` only after explicit user approval. |
 | `unlock` | Fails if a matching plaintext file already exists | `unlock` would overwrite it; add `--overwrite` only after explicit approval naming the files. |
-| `recover` | Always requires `--overwrite` | Re-encrypts every `.secret` with the current `ENV_SECRET_PASSWORD` value as the new password, replaces all `.secret` files, and rotates the recovery file. Get approval first. |
+| `recover` | Always requires `--overwrite` | Re-encrypts every `.secret` with the current password (`ENV_SECRET_PASSWORD` or the `--prompt` entry) as the new password, replaces all `.secret` files, and rotates the recovery file. Get approval first. |
 
 - `lock` leaves plaintext untouched.
 - `unlock` restores plaintext from `.secret` files without changing them.
@@ -317,7 +320,7 @@ Then open your agent in a project that has `.env` or `.env.local`, and ask a tri
 
 ## Quick start: lock your env files
 
-Choose the path that matches whether `ENV_SECRET_PASSWORD` is set in the environment your agent inherits.
+Choose the path: automatic mode when `ENV_SECRET_PASSWORD` is set, prompt mode (the default) when it is unset, or manual fallback when no local password dialog is available.
 
 ### Automatic mode (`ENV_SECRET_PASSWORD` set)
 
@@ -360,9 +363,38 @@ Example conversation (automatic mode):
 > git commit -m "Add encrypted environment configuration"
 > ```
 
-### Manual mode (`ENV_SECRET_PASSWORD` not set)
+### Prompt mode (`ENV_SECRET_PASSWORD` not set)
 
-If you cannot run interactive commands in a real terminal, set `ENV_SECRET_PASSWORD` in the environment the agent inherits (shell profile, system environment, or CI secret), restart the agent, and ask again. The preflight will report `passwordEnvSet: true` and the agent will lock without a TTY.
+This is the default when the env var is unset. No terminal handoff is needed.
+
+1. Start your agent (Claude Code, OpenCode, Codex, Cursor, etc.) in your **project root** (the folder containing `.env`).
+2. Ask:
+   ```text
+   Lock my .env file
+   ```
+   or, to force the skill explicitly:
+   ```text
+   Use the env-encryption skill to encrypt my environment files.
+   ```
+3. The agent runs the read-only preflight, installs `env-secret` if needed, then tells you a local masked password dialog will open and runs from the project root:
+   ```bash
+   node "<skill-dir>/auto.mjs" lock --prompt
+   ```
+   It stops first for explicit approval if any `.secret` file or `.env-secret-recovery.json` already exists.
+4. Type the password into the dialog on your desktop. Do not paste it into chat. The dialog masks input; the password stays in helper memory for the run only.
+5. The helper saves the three recovery codes to `.env-secret-recovery.json` and prints the same `Locked ...` lines as automatic mode. Back that file up to your password manager immediately. The agent reports its path only and never reads it.
+6. The agent verifies with a fresh preflight and `env-secret check`, then reports the created `.secret` files. It will not print file contents.
+7. When ready, commit only the encrypted files (and `.gitignore` if it changed):
+   ```bash
+   git add .gitignore .env.secret .env.local.secret
+   git commit -m "Add encrypted environment configuration"
+   ```
+
+If the dialog is cancelled or unavailable, the agent reports the error and falls back to the manual terminal handoff below only when no local password dialog can be used.
+
+### Manual fallback (no local password dialog)
+
+Use this only on chat-only or headless surfaces where no local password dialog is available. If you can use the prompt dialog above, prefer it. You can also set `ENV_SECRET_PASSWORD` in the environment the agent inherits (shell profile, system environment, or CI secret), restart the agent, and ask again for automatic mode.
 
 1. Open a terminal in your **project root** (the folder containing `.env`).
 2. Start your agent (Claude Code, OpenCode, Codex, Cursor, etc.) in that folder.
@@ -412,16 +444,16 @@ Example conversation (manual mode):
 > git commit -m "Add encrypted environment configuration"
 > ```
 
-If your project uses pnpm, Yarn, or Bun, use the matching install command below. The agent runs the install command itself in automatic mode; the "Run the CLI" column is for manual mode only (automatic mode uses `auto.mjs` instead of the interactive CLI).
+If your project uses pnpm, Yarn, or Bun, use the matching install command below. The agent runs the install command itself in automatic and prompt modes; the "Run the CLI" column is for manual fallback only (automatic/prompt modes use `auto.mjs` instead of the interactive CLI).
 
-| Package manager | Install `env-secret` | Run the CLI (manual mode only) |
+| Package manager | Install `env-secret` | Run the CLI (manual fallback only) |
 |---|---|---|
 | npm | `npm install --save-dev env-secret` | `npx env-secret <command>` |
 | pnpm | `pnpm add -D env-secret` | `pnpm exec env-secret <command>` |
 | Yarn | `yarn add -D env-secret` | `yarn env-secret <command>` |
 | Bun | `bun add -d env-secret` | `bunx env-secret <command>` |
 
-If the project has no `package.json`, the install fallback is `npm install --no-save env-secret`; in manual mode only, run the CLI with `npx env-secret <command>`.
+If the project has no `package.json`, the install fallback is `npm install --no-save env-secret`; in manual fallback only, run the CLI with `npx env-secret <command>`.
 
 > **Note:** `npm install env-secret` runs a postinstall step that appends `.env` and `.env.local` to `.gitignore` if missing. The skill tells you before installing.
 
@@ -454,25 +486,31 @@ What the agent does:
      node "<skill-dir>/auto.mjs" lock
      ```
      It adds `--overwrite` only after the approval in step 6. On success the helper prints one `Locked <plaintext> -> <secret> (v2, 3 recovery slots, <bytes> bytes)` line per file and ends with `Recovery codes saved to .env-secret-recovery.json (back it up; do not commit; do not read it in chat).` If it fails, the agent reports the actual error and stops.
-   - **Manual mode (`false`):** hands you the interactive command and waits. It never runs `lock` itself, never captures output, and never asks you to paste your password or codes.
+   - **Prompt mode (`false`):** tells you a local masked password dialog will open, then runs from the project root:
+     ```bash
+     node "<skill-dir>/auto.mjs" lock --prompt
+     ```
+     It adds `--overwrite` only after the approval in step 6. You enter the password in the dialog, not in chat; success output matches automatic mode. If the dialog is cancelled or unavailable, the agent reports the error.
+   - **Manual fallback:** only if no local password dialog is available, the agent hands you the interactive command and waits. It never runs `lock` itself, never captures output, and never asks you to paste your password or codes.
 10. After the run, verifies:
     - `env-secret check` exits 0 with `Environment configuration check passed`.
     - Each expected `.secret` exists, is format `v2`, has 3 recovery slots, and is non-empty.
     - Each original plaintext has the same byte size and modification time as before.
-    - In automatic mode, `.env-secret-recovery.json` exists at the project root (existence and path only, never read) and the helper reported success for every locked file.
-11. Reports created `.secret` paths and sizes, reminds you plaintext remains by design, gives you Git commands to run yourself, and in automatic mode reminds you to back up `.env-secret-recovery.json`.
+    - In automatic or prompt mode, `.env-secret-recovery.json` exists at the project root (existence and path only, never read) and the helper reported success for every locked file.
+11. Reports created `.secret` paths and sizes, reminds you plaintext remains by design, gives you Git commands to run yourself, and in automatic or prompt mode reminds you to back up `.env-secret-recovery.json`.
 
-What you do (manual mode):
+What you do (prompt or automatic mode):
+
+1. In prompt mode, type your password into the local masked dialog on your desktop when it appears. Never paste it into chat.
+2. Back up `.env-secret-recovery.json` to your password manager as soon as the agent reports it.
+3. Optionally commit the encrypted files with the commands the agent suggests.
+
+What you do (manual fallback):
 
 1. Run the one-line command in a real terminal at the project root.
 2. Enter your password twice. Use a long, unique password stored in a password manager.
 3. Immediately save the three printed recovery codes. Each looks like `envsecret-<random>`. They are shown once; save all three.
 4. Close the terminal and tell the agent you're done.
-
-What you do (automatic mode):
-
-1. Back up `.env-secret-recovery.json` to your password manager as soon as the agent reports it.
-2. Optionally commit the encrypted files with the commands the agent suggests.
 
 Result:
 
@@ -495,21 +533,30 @@ What the agent does:
      node "<skill-dir>/auto.mjs" unlock
      ```
      If it reports that existing plaintext files would be overwritten, the agent gets explicit approval naming those files (step 2), then re-runs with `--overwrite`. The helper decrypts every file in memory before writing, so a wrong password or corrupt `.secret` writes nothing, and it leaves the `.secret` files unchanged. On success it prints `Restored <file> (<bytes> bytes)` per restored file.
-   - **Manual mode (`false`):** hands you the command:
+   - **Prompt mode (`false`):** tells you a local masked password dialog will open, then runs from the project root:
+     ```bash
+     node "<skill-dir>/auto.mjs" unlock --prompt
+     ```
+     Approval for `--overwrite` works the same as automatic mode. You enter the password in the dialog, not in chat.
+   - **Manual fallback:** only if no local password dialog is available, hands you the command:
      ```bash
      npx env-secret unlock
      ```
      (or the equivalent for your package manager), then waits for your confirmation.
 4. Verifies that each restored plaintext exists and each `.secret` is unchanged (bytes and modification time), and that `env-secret check` still passes. It never displays decrypted contents.
 
-What you do (manual mode):
+What you do (prompt or automatic mode):
+
+1. In prompt mode, enter your main password in the local masked dialog. It is never stored or shown in chat.
+2. If you see `Invalid password or corrupted secret file.`, nothing was written. Recheck the password; if it is lost, use the recovery workflow.
+3. In automatic or prompt mode you only approve an overwrite when the helper gates on existing plaintext; no terminal command is needed.
+
+What you do (manual fallback):
 
 1. Run the command in your own terminal at the project root.
 2. Enter your main password once. Typing is masked; the password is never stored.
 3. If you see `Invalid password or corrupted secret file.`, nothing was written. Recheck the password; if it is lost, use the recovery workflow.
 4. Tell the agent when it finishes.
-
-In automatic mode you only approve an overwrite when the helper gates on existing plaintext; no terminal command is needed.
 
 ### Check status
 
@@ -526,7 +573,7 @@ The report covers:
 - Plaintext env files detected, including unsupported `.env.*` variants (flagged if they likely contain secrets).
 - Encrypted files detected, with format (`v1`/`v2`) and recovery-slot count.
 - Whether `env-secret` is installed and its real version; Node compatibility; `.gitignore` exact lines; package manager.
-- Automatic mode availability: preflight reports `passwordEnvSet`, a presence-only boolean. True means `ENV_SECRET_PASSWORD` is a non-empty string in the agent shell, so automated mode is available; it does not prove the password is correct.
+- Password source availability: preflight reports `passwordEnvSet`, a presence-only boolean. True means `ENV_SECRET_PASSWORD` is a non-empty string in the agent shell, so automatic mode uses it without a dialog; false means prompt mode (`--prompt` local dialog) or manual fallback. It does not prove the password is correct.
 - Password availability: env-secret stores no passwords, so the agent cannot verify you know the password. It only checks whether recovery slots are embedded in the `.secret`.
 - Readiness to encrypt or decrypt, and what is missing if not ready.
 - `env-secret check` pass/fail verdict.
@@ -552,23 +599,32 @@ What the agent does:
      ```
      `recover` always requires `--overwrite`. On success the helper prints `Rotated <secret> (v2, 3 recovery slots, <bytes> bytes)` per file and ends with `Recovery codes saved to .env-secret-recovery.json (back it up; do not commit; do not read it in chat).`
      If the recovery file is missing or invalid, the helper reports `Recovery file .env-secret-recovery.json is missing or invalid. Restore a backed-up copy or use the manual env-secret forget workflow.` Restore a backed-up copy to the project root and retry, or fall back to the manual `forget` handoff with a backed-up recovery code. Never ask for the code in chat.
-   - **Manual mode (`false`):** hands you:
+   - **Prompt mode (`false`):** same behavior, but the helper reads the recovery file internally and opens a local masked dialog asking for the new password; run:
+     ```bash
+     node "<skill-dir>/auto.mjs" recover --overwrite --prompt
+     ```
+     The password entered in the dialog becomes the new password. If the dialog is cancelled or unavailable, or the recovery file is missing/invalid, the agent reports the actual error.
+   - **Manual fallback:** only if no local password dialog is available and you have a backed-up recovery code, hands you:
      ```bash
      npx env-secret forget
      ```
      It asks for one recovery code, then a new password twice, and prints three new recovery codes. Old recovery codes are revoked. Save the new codes.
      Quirk: the recovery-code prompt is masked and appears only as `*` instead of "Enter recovery code:". Type or paste the recovery code at that `*` prompt and press Enter. The new-password prompts display normally.
-3. Verifies the new `.secret` files (`v2`, 3 slots) and runs `env-secret check`. In automatic mode, also reminds you to back up the rotated `.env-secret-recovery.json` (the agent does not read it).
+3. Verifies the new `.secret` files (`v2`, 3 slots) and runs `env-secret check`. In automatic or prompt mode, also reminds you to back up the rotated `.env-secret-recovery.json` (the agent does not read it).
 
-What you do (manual mode):
+What you do (prompt or automatic mode):
+
+1. In prompt mode, type the new password into the local masked dialog when it appears.
+2. Give explicit approval before the agent runs `recover --overwrite`.
+3. Save the rotated `.env-secret-recovery.json` backup to your password manager.
+
+What you do (manual fallback):
 
 1. Run the command in your own terminal.
 2. At the first prompt, the recovery-code prompt is masked and appears only as `*` (a package quirk — the label is hidden). Type or paste one recovery code and press Enter.
 3. Enter a new password twice.
 4. Save the three **new** recovery codes printed at the end. Old recovery codes stop working. The old password stops working too.
 5. Tell the agent when it finishes.
-
-In automatic mode you only give explicit approval; the helper performs the rotation with the current env password.
 
 Changing the password does not erase copies of old `.secret` files in Git history or backups. If secrets may have been exposed, rotate the actual credentials at their source.
 
@@ -632,7 +688,7 @@ These rules are enforced by `SKILL.md`:
 
 - Never read, print, or attach `.env`, `.env.local`, `.env.*`, `.secret`, or `.env-secret-recovery.json` contents. `inspect.mjs` reports metadata only.
 - Never run the interactive `env-secret lock`, `unlock`, or `forget` from the agent shell. They require a real TTY, and the agent must not capture or log their output.
-- In automatic mode, run only `auto.mjs`, which uses the official `env-secret` programmatic API and reads the password only from `ENV_SECRET_PASSWORD`. It never prints the password or recovery codes.
+- Run only `auto.mjs` for lock/unlock/recover, which uses the official `env-secret` programmatic API and gets the password from `ENV_SECRET_PASSWORD` or a local masked `--prompt` dialog. It never prints the password or recovery codes, and never asks for the password in chat.
 - Never print, capture, echo, or store passwords or recovery codes. The agent reports the `.env-secret-recovery.json` path only and never reads it.
 - Never overwrite without consent. Existing `.secret` files, an existing recovery file, and existing plaintext at unlock time require explicit approval; `auto.mjs` enforces this with `--overwrite`, and `recover` always requires it.
 - Never delete or rename plaintext env files automatically.
@@ -644,7 +700,7 @@ These rules are enforced by `SKILL.md`:
 
 - Only `.env` ↔ `.env.secret` and `.env.local` ↔ `.env.local.secret` are supported.
 - New encrypted files use the `ENVHIDE:v2` text format: Argon2id key derivation + AES-256-GCM, with three embedded recovery slots.
-- There is no key file and no config file. `env-secret` itself stores neither the password nor recovery codes: the password exists only in your password manager, memory, or (for automatic mode) the environment; recovery slots live inside each `.secret`. Automatic mode additionally saves the three recovery codes in plaintext in `.env-secret-recovery.json` — a backup of codes, not a key, config, or password.
+- There is no key file and no config file. `env-secret` itself stores neither the password nor recovery codes: the password exists only in your password manager, memory, `ENV_SECRET_PASSWORD` (for automatic mode), or transiently in `auto.mjs` memory after the local `--prompt` dialog; recovery slots live inside each `.secret`. Automatic and prompt modes additionally save the three recovery codes in plaintext in `.env-secret-recovery.json` — a backup of codes, not a key, config, or password.
 - `env-secret check` requires exact trimmed `.gitignore` lines `.env` and `.env.local`. A broad `.env*` pattern does **not** satisfy `check`, and it also causes Git to ignore `.env.secret` and `.env.local.secret`.
 - `env-secret unlock` writes all decrypted files only after every file decrypts successfully. A wrong password or corrupt `.secret` writes nothing.
 - Writes are atomic (temp file in the same directory, then rename); POSIX mode is `0600`. Windows mode bits are nominal.
@@ -682,19 +738,22 @@ git commit -m "Add encrypted environment configuration"
 
 | Symptom / message | Meaning | Fix |
 |---|---|---|
-| `A TTY is required to enter a password securely.` (exit 2) | Manual-mode `lock`, `unlock`, or `forget` ran without a real terminal. | Run the command yourself in an interactive terminal, not through the agent shell. If you have no terminal, set `ENV_SECRET_PASSWORD` in the agent's environment and start a new agent session, then use automatic mode. |
-| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | Set it in your own environment or CI secret and start a new agent session so the shell inherits it; never paste the value into chat. Or use manual mode. |
+| `A TTY is required to enter a password securely.` (exit 2) | Manual-fallback `lock`, `unlock`, or `forget` ran without a real terminal. | Use `auto.mjs` with `--prompt` for a local password dialog, or run the command yourself in a real terminal. |
+| `Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` (exit 2) | `auto.mjs` ran without `--prompt` and found `ENV_SECRET_PASSWORD` unset or empty. Nothing was written. | Re-run with `--prompt` for the local password dialog, or set `ENV_SECRET_PASSWORD` in your own environment or CI secret and start a new agent session so the shell inherits it; never paste the value into chat. |
+| `Password prompt cancelled or unavailable.` (exit 2) | The `auto.mjs --prompt` local password dialog was cancelled or could not open. Nothing was written. | Retry; if no desktop prompt is available, set `ENV_SECRET_PASSWORD` and start a new session, or use manual fallback in a real terminal. |
+| `Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.` (exit 2) | No supported prompt tool was found. Nothing was written. | Set `ENV_SECRET_PASSWORD` and start a new session, or use manual fallback. |
 | `env-secret is not installed in this project. Install it first (for example: npm install --save-dev env-secret).` (exit 1) | `auto.mjs` could not resolve the project-local package. | Install it with the package-manager table, then retry. |
 | `No .env or .env.local file found.` (exit 1) | Nothing to encrypt. | Create `.env` or `.env.local`; other variants are unsupported. |
 | `No .env.secret or .env.local.secret file found.` (exit 1) | Nothing to decrypt or recover. | Run the lock workflow first. |
-| `Existing ... would be replaced. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs lock` found existing `.secret` file(s) or `.env-secret-recovery.json`. Nothing was written. | Approve the replacement (it rotates recovery codes), then re-run with `--overwrite`; otherwise use manual mode. |
-| `Existing ... would be overwritten. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs unlock` found existing plaintext at a restore target. Nothing was written. | Approve, naming the files, then re-run with `--overwrite`; otherwise use manual mode. |
+| `Existing ... would be replaced. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs lock` found existing `.secret` file(s) or `.env-secret-recovery.json`. Nothing was written. | Approve the replacement (it rotates recovery codes), then re-run with `--overwrite`; otherwise use prompt mode or manual fallback. |
+| `Existing ... would be overwritten. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs unlock` found existing plaintext at a restore target. Nothing was written. | Approve, naming the files, then re-run with `--overwrite`; otherwise use prompt mode or manual fallback. |
 | `recover replaces encrypted files and recovery codes. Re-run with --overwrite only after explicit approval.` (exit 1) | `auto.mjs recover` ran without `--overwrite`. Nothing was written. | Approve and run `recover --overwrite`. |
 | `Recovery file .env-secret-recovery.json is missing or invalid. Restore a backed-up copy or use the manual env-secret forget workflow.` (exit 1) | `auto.mjs recover` could not read a valid recovery file. Nothing was written. | Restore a backed-up copy to the project root and retry, or use the manual `forget` workflow with a backed-up recovery code. |
 | `Node.js 20 or newer is required.` (exit 1) | `auto.mjs` ran on an older Node.js. | Upgrade Node.js to 20 or newer. |
 | `Verification failed for <file>.` (exit 1) | `auto.mjs` could not verify output it wrote. | Stop and report the failure; re-run the preflight before retrying. |
 | `Invalid password or corrupted secret file.` (exit 1) | Wrong password, wrong recovery code, or a tampered/corrupt `.secret` (manual or automatic mode). Nothing was written; the helper decrypts everything in memory first. | Recheck the password. If lost, use `forget` or `auto.mjs recover` with a recovery code. Never hand-edit `.secret`. |
-| `Passwords do not match.` or `Password must not be empty.` (exit 2) | Typo at the confirm prompt or empty password. Nothing was written. | Re-run the command. |
+| `Passwords do not match.` or `Password must not be empty.` (exit 2) | Typo at the confirm prompt, or an empty password in the `--prompt` dialog or CLI prompt. Nothing was written. | Re-run and enter a non-empty password. |
+| `Usage: node auto.mjs <lock\|unlock\|recover> [--overwrite] [--prompt]` (exit 2) | Bad command or flags. Nothing was written. | Use `lock`, `unlock`, or `recover`, optionally with `--overwrite` and/or `--prompt`. |
 | `Encryption verification failed.` (exit 1) | The package's decrypt-and-compare self-check failed during `lock` or `recover`. | Do not commit the output. Retry; if it repeats, stop and report. |
 | `Environment configuration check failed.` (exit 1) | No valid `.secret`, or `.env`/`.env.local` are not exact `.gitignore` lines. | Run `inspect.mjs` to see which condition failed, fix it, and re-check. |
 | `.secret` files are ignored by Git | A broad pattern such as `.env*` hides them. | Add `!.env.secret` and `!.env.local.secret` with approval, or narrow the pattern. |
@@ -706,13 +765,14 @@ git commit -m "Add encrypted environment configuration"
 ## Limitations and security model
 
 - Only `.env` and `.env.local` are supported. Other `.env.*` variants are reported, not encrypted.
-- `env-secret` itself never stores the password or recovery codes. The password exists in your password manager, memory, or (for automatic mode) `ENV_SECRET_PASSWORD`; recovery slots are embedded in each `.secret`.
-- Automatic mode also stores all three recovery codes in plaintext in `.env-secret-recovery.json`, protected only by filesystem permissions (mode `0600` on POSIX; nominal on Windows) and `.gitignore`. Back it up, restrict access, and never commit, share, or paste it.
+- `env-secret` itself never stores the password or recovery codes. The password exists in your password manager, memory, `ENV_SECRET_PASSWORD` (for automatic mode), or only transiently in `auto.mjs` memory after the local `--prompt` dialog; recovery slots are embedded in each `.secret`.
+- Automatic and prompt modes also store all three recovery codes in plaintext in `.env-secret-recovery.json`, protected only by filesystem permissions (mode `0600` on POSIX; nominal on Windows) and `.gitignore`. Back it up, restrict access, and never commit, share, or paste it.
 - `ENV_SECRET_PASSWORD` is visible to same-user processes, child processes, and CI runners or logs that expose environment variables. The helper does not write it to disk.
+- With `--prompt`, the password is typed into a local masked dialog and never enters chat, command arguments, or shell history; it stays in helper memory for the run. Prompt mode requires a desktop GUI session: Windows PowerShell, macOS `osascript`, or Linux `zenity`/`kdialog`. Headless or chat-only surfaces use manual fallback.
 - Losing both the password and the recovery file/codes makes decryption impossible.
 - Recovery codes are shown once at manual `lock`/`forget` time. Save all three.
-- Re-locking replaces `.secret` files and rotates recovery codes; old codes stop working. `recover` re-encrypts with the current `ENV_SECRET_PASSWORD` value as the new password and rotates the recovery file.
-- Direct CLI `lock` and `forget` still print recovery codes once; automatic mode never prints them and writes them only to the recovery file.
+- Re-locking replaces `.secret` files and rotates recovery codes; old codes stop working. `recover` re-encrypts with the current password (`ENV_SECRET_PASSWORD` or the `--prompt` entry) as the new password and rotates the recovery file.
+- Direct CLI `lock` and `forget` still print recovery codes once; automatic and prompt modes never print them and write them only to the recovery file.
 - Old `.secret` files in Git history or backups keep their old recovery slots. Rotating the password does not revoke secrets already exposed in history; rotate the actual credentials at the source.
 - Anyone with a `.secret` file can attempt offline password guesses against Argon2id. Use a long, unique password.
 - `lock` leaves plaintext on disk. Remove plaintext only after you have verified `unlock` works and have backed up your password/recovery codes.
@@ -730,7 +790,7 @@ env-secret-skill/
 ├── PORTABILITY.md     # Installing across tools, manual mode, project pointers
 ├── REFERENCE.md       # Source-verified package facts, format, errors, test evidence
 ├── inspect.mjs        # Read-only preflight inspector (never prints env values)
-├── auto.mjs           # Non-interactive lock/unlock/recover helper (official API only)
+├── auto.mjs           # Lock/unlock/recover helper (official API; env var or local --prompt dialog)
 ├── selftest.mjs       # Assert-based self-check for the inspector
 └── auto-selftest.mjs  # Assert-based end-to-end self-check for auto.mjs
 ```
@@ -740,5 +800,5 @@ Keep these files together when installing. `SKILL.md` refers to `inspect.mjs`, `
 ## Testing
 
 - `node selftest.mjs` — verifies the inspector reports metadata, formats, recovery-slot counts, unsupported variants, `passwordEnvSet`, and Git ignore state without leaking seeded fake secret values. Exit 0 and `PASS` expected.
-- `node auto-selftest.mjs` — installs `env-secret@1.0.1` into a throwaway temp project (needs npm and network), then checks `auto.mjs` lock, unlock, recover, approval gates, recovery-code rotation, file permissions (mode `0600` checks run on POSIX only; skipped on Windows), and that no fixture value, password, or recovery code leaks. Uses fake values only and removes its temp directories. Exit 0 and `PASS auto: lock, unlock, recover; gates, rotation, no secret leaks` expected.
+- `node auto-selftest.mjs` — installs `env-secret@1.0.1` into a throwaway temp project (needs npm and network), then checks `auto.mjs` lock, unlock, recover, approval gates, recovery-code rotation, `--prompt` flag parsing/precedence with `ENV_SECRET_PASSWORD` set, file permissions (mode `0600` checks run on POSIX only; skipped on Windows), and that no fixture value, password, or recovery code leaks. The interactive password dialog itself is verified manually, not by this automated test. Uses fake values only and removes its temp directories. Exit 0 and `PASS auto: lock, unlock, recover; gates, rotation, no secret leaks` expected.
 - End-to-end verification against the real `env-secret@1.0.1` CLI through a Windows pseudo-terminal (manual CLI PTY test): 57/57 checks passed (lock, check, status, Git add/commit, unlock, wrong password, invalid recovery code, relock, forget recovery, final verification). Only temporary fake values were used; artifacts were removed. Details are recorded in [REFERENCE.md](REFERENCE.md).

@@ -119,3 +119,13 @@ Add `auto-selftest.mjs` (assert-based, fake values only) that creates a throwawa
 - sample output contains no secret values.
 
 Run the helper end-to-end against the real package on this Windows machine and verify all checks pass. Manual fallback commands stay covered by the existing reference evidence.
+
+## Addendum (2026-12-18): local password prompt mode
+
+User requested that invoking the skill ask for the encryption password directly instead of requiring `ENV_SECRET_PASSWORD` or an external TTY. Added `--prompt` to `auto.mjs`:
+
+- Password precedence: a non-empty `ENV_SECRET_PASSWORD` wins; otherwise `--prompt` opens a local masked dialog. The password is never accepted as a CLI argument, never prompted for in chat, never printed/logged/written to disk, and stays in helper memory for the run.
+- Prompt implementations: Windows PowerShell WinForms masked form; macOS `osascript` hidden-answer dialog; Linux `zenity --password` or `kdialog --password`. Missing prompt tool or cancellation exits 2 with static error messages; an empty entry exits 2 with `Password must not be empty.`
+- `--prompt` combines with `--overwrite` in any order; usage string is `Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]`.
+- Skill workflows use `--prompt` by default when `passwordEnvSet` is false; manual interactive CLI handoff remains only when no local password dialog is available (chat-only/headless surfaces).
+- Self-test covers flag parsing/precedence (`--overwrite --prompt` with env password set, no dialog) and usage rejection; the interactive dialog is documented as manually verified.
