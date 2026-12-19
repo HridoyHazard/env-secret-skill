@@ -95,7 +95,7 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite] [--prompt]
 - The helper resolves `env-secret` from the project (`createRequire` on the project's `package.json`), never from the skill folder, and uses only the package's official programmatic API for encryption, decryption, format parsing, and recovery slots. It never reimplements cryptography.
 - It requires Node.js 20 or newer and a project where `env-secret` is installed (`npm install --save-dev env-secret` or the matching package-manager command).
 - The password comes from `ENV_SECRET_PASSWORD` when set (it takes precedence over `--prompt`); otherwise `--prompt` opens the local masked dialog. There is no password argument and no chat prompt. If the variable is missing without `--prompt`, the helper exits 2 with `Error: Missing ENV_SECRET_PASSWORD. Set it in your environment before running.` and touches no files. Prompt failures exit 2 with `Error: Password prompt cancelled or unavailable.` (or `Error: Password prompt unavailable. Set ENV_SECRET_PASSWORD or run the interactive CLI in a terminal.` when no prompt tool exists); an empty entry exits 2 with `Error: Password must not be empty.`
-- `.secret`, restored plaintext, and recovery-file writes are atomic (staged temp file in the target directory, mode `0600`, fsync, rename). `.gitignore` is appended with a plain `writeFile` instead (mode `0644` when created, no fsync or rename). Windows mode bits are nominal.
+- `.secret`, restored plaintext, and recovery-file writes are atomic (staged temp file in the target directory, mode `0600`, fsync, rename). `.gitignore` updates use the same atomic replace (temp file in the project root, fsync, rename) and preserve existing content and the file's mode (`0644` when created). Windows mode bits are nominal.
 - The helper appends only the missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json`; existing content is preserved.
 
 ### Recovery file
@@ -825,6 +825,7 @@ git commit -m "Add encrypted environment configuration"
 ## Limitations and security model
 
 - Only `.env` and `.env.local` are supported. Other `.env.*` variants are reported, not encrypted.
+- The helpers have no cross-process lock. Run one `auto.mjs` or `git.mjs` invocation at a time per project; concurrent runs could interleave writes or staging.
 - `env-secret` itself never stores the password or recovery codes. The password exists in your password manager, memory, `ENV_SECRET_PASSWORD` (for automatic mode), or only transiently in `auto.mjs` memory after the local `--prompt` dialog; recovery slots are embedded in each `.secret`.
 - Automatic and prompt modes also store all three recovery codes in plaintext in `.env-secret-recovery.json`, protected only by filesystem permissions (mode `0600` on POSIX; nominal on Windows) and `.gitignore`. Back it up, restrict access, and never commit, share, or paste it.
 - `ENV_SECRET_PASSWORD` is visible to same-user processes, child processes, and CI runners or logs that expose environment variables. The helper does not write it to disk.
@@ -849,6 +850,7 @@ env-secret-skill/
 ├── SKILL.md           # The skill itself: triggers, ground rules, agent workflows
 ├── PORTABILITY.md     # Installing across tools, manual mode, project pointers
 ├── REFERENCE.md       # Source-verified package facts, format, errors, test evidence
+├── common.mjs         # Shared constants and atomic file helpers used by the scripts
 ├── inspect.mjs        # Read-only preflight inspector (never prints env values)
 ├── auto.mjs           # Lock/unlock/recover helper (official API; env var or local --prompt dialog)
 ├── selftest.mjs       # Assert-based self-check for the inspector
@@ -857,7 +859,7 @@ env-secret-skill/
 └── git-selftest.mjs   # End-to-end self-check for git.mjs and auto.mjs prompt/root detection
 ```
 
-Keep these files together when installing. `SKILL.md` refers to `inspect.mjs`, `auto.mjs`, `REFERENCE.md`, and `PORTABILITY.md` by name relative to the skill directory.
+Keep these files together when installing. `SKILL.md` refers to `inspect.mjs`, `auto.mjs`, `REFERENCE.md`, and `PORTABILITY.md` by name relative to the skill directory, and `auto.mjs`, `git.mjs`, and `inspect.mjs` import `common.mjs` from beside themselves, so that file must travel with them.
 
 ## Testing
 

@@ -4,17 +4,15 @@
 // keys and secret-looking content, then commits and pushes. Never force-pushes.
 // Never prints file contents, env values, passwords, or recovery codes.
 import { spawnSync } from "node:child_process";
-import { access, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { cwd, stderr, stdout } from "node:process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ENV_FILES, RECOVERY_FILE, IGNORE_LINES, exists, ensureIgnoreLines } from "./common.mjs";
 
 const USAGE =
   "Usage: node git.mjs <check|commit-push> [--message <text>] [--no-push] [--remote <name>] [--allow-stale]";
-const ENV_FILES = [".env", ".env.local"];
-const RECOVERY_FILE = ".env-secret-recovery.json";
-const IGNORE_LINES = [".env", ".env.local", RECOVERY_FILE];
 const TEMPLATE = /\.(example|sample|template|dist)$/i;
 const KEY_FILE = /\.(pem|key|p12|pfx|jks|keystore)$/i;
 const SECRET_RULES = [
@@ -72,15 +70,6 @@ function makeGit(root) {
     if (result.error?.code === "ENOENT") throw new GitError("git is not installed or not on PATH.");
     return { code: result.status ?? 1, out: result.stdout ?? "", err: result.stderr ?? "" };
   };
-}
-
-async function exists(path) {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Returns a reason string when a repo-relative path must never be committed.
@@ -188,24 +177,6 @@ async function loadApi(root) {
   }
 }
 
-async function ensureGitignore(root, wanted, apply) {
-  const path = join(root, ".gitignore");
-  let content = "";
-  try {
-    content = await readFile(path, "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  const present = new Set(content.split(/\r?\n/).map((l) => l.trim()));
-  const missing = wanted.filter((l) => !present.has(l));
-  if (missing.length === 0) return [];
-  if (apply) {
-    const prefix = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
-    await writeFile(path, `${content}${prefix}${missing.join("\n")}\n`);
-  }
-  return missing;
-}
-
 function autoMessage(names) {
   const isSecret = (n) => /\.env(\.local)?\.secret$/.test(n);
   const hasSecret = names.some(isSecret);
@@ -282,14 +253,14 @@ async function main() {
   }
 
   // 3. .gitignore: plaintext ignored, encrypted files allowed.
-  const addedIgnore = await ensureGitignore(root, IGNORE_LINES, apply);
+  const addedIgnore = await ensureIgnoreLines(root, IGNORE_LINES, { apply });
   if (addedIgnore.length > 0) say(`${apply ? "Added to" : "Missing from"} .gitignore: ${addedIgnore.join(", ")}`);
 
   const untracked = lines(git(["ls-files", "-o", "--exclude-standard", "-z"]).out);
   const loosePlain = untracked.filter((p) => forbidden(p) === "plaintext env file");
   if (loosePlain.length > 0) {
     const entries = loosePlain.map((p) => `/${p}`);
-    const added = await ensureGitignore(root, entries, apply);
+    const added = await ensureIgnoreLines(root, entries, { apply });
     if (added.length > 0) say(`${apply ? "Ignored" : "Would ignore"} unsupported plaintext env files: ${added.join(", ")}`);
   }
 
@@ -299,7 +270,7 @@ async function main() {
   const ignoredSecrets = presentSecrets.filter((n) => git(["check-ignore", "-q", "--", n]).code === 0);
   if (ignoredSecrets.length > 0) {
     const negations = ignoredSecrets.map((n) => `!${n}`);
-    await ensureGitignore(root, negations, apply);
+    await ensureIgnoreLines(root, negations, { apply });
     const still = apply ? ignoredSecrets.filter((n) => git(["check-ignore", "-q", "--", n]).code === 0) : ignoredSecrets;
     if (apply) {
       if (still.length > 0) {

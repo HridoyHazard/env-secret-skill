@@ -4,15 +4,13 @@
 // Never prints file contents, the password, or recovery-code values.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { open, access, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { open, readFile, rename, stat, unlink, utimes } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { cwd, stderr, stdout } from "node:process";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ENV_FILES, RECOVERY_FILE, exists, ensureIgnoreLines } from "./common.mjs";
 
-const ENV_FILES = [".env", ".env.local"];
-const RECOVERY_FILE = ".env-secret-recovery.json";
-const IGNORE_LINES = [".env", ".env.local", RECOVERY_FILE];
 const USAGE = "Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]";
 const PROMPT_LABEL = "Enter env encryption password:";
 const CONFIRM_LABEL = "Confirm env encryption password:";
@@ -62,33 +60,7 @@ async function writeFilesAtomically(entries) {
 }
 
 async function hasIgnoreLines(root) {
-  try {
-    const lines = (await readFile(join(root, ".gitignore"), "utf8"))
-      .split(/\r?\n/)
-      .map((line) => line.trim());
-    return IGNORE_LINES.every((line) => lines.includes(line));
-  } catch {
-    return false;
-  }
-}
-
-async function ensureIgnoreLines(root) {
-  const path = join(root, ".gitignore");
-  let content = null;
-  try {
-    content = await readFile(path, "utf8");
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  if (content === null) {
-    await writeFile(path, `${IGNORE_LINES.join("\n")}\n`, { mode: 0o644 });
-    return;
-  }
-  const present = new Set(content.split(/\r?\n/).map((line) => line.trim()));
-  const missing = IGNORE_LINES.filter((line) => !present.has(line));
-  if (missing.length === 0) return;
-  const prefix = content.length > 0 && !content.endsWith("\n") ? "\n" : "";
-  await writeFile(path, `${content}${prefix}${missing.join("\n")}\n`);
+  return (await ensureIgnoreLines(root, undefined, { apply: false })).length === 0;
 }
 
 function countRecoverySlots(text) {
@@ -134,15 +106,6 @@ async function readRecoveryFile(root) {
       "Recovery file .env-secret-recovery.json is missing or invalid. Restore a backed-up copy or use the manual env-secret forget workflow.",
       1,
     );
-  }
-}
-
-async function exists(path) {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
   }
 }
 

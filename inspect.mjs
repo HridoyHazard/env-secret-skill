@@ -6,8 +6,8 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { cwd, stdin } from "node:process";
+import { ENV_FILES } from "./common.mjs";
 
-const ENV_FILES = [".env", ".env.local"];
 const SECRET_FILES = ENV_FILES.map((name) => `${name}.secret`);
 const KNOWN = new Set([...ENV_FILES, ...SECRET_FILES]);
 const TEMPLATE = /\.(example|sample|template|dist)$/i;
@@ -30,12 +30,13 @@ async function statOrNull(path) {
   }
 }
 
-function git(args) {
+function git(args, input) {
   try {
     return execFileSync("git", args, {
       cwd: dir,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
+      input,
+      stdio: ["pipe", "pipe", "ignore"],
     }).trim();
   } catch {
     return null;
@@ -43,8 +44,26 @@ function git(args) {
 }
 
 const isRepo = git(["rev-parse", "--is-inside-work-tree"]) === "true";
-const isIgnored = (name) => isRepo && git(["check-ignore", "-q", "--", name]) !== null;
-const isTracked = (name) => isRepo && git(["ls-files", "--error-unmatch", "--", name]) !== null;
+
+// One batched query for ignore state and one for tracking state, instead of
+// two subprocesses per file. check-ignore needs -z paths through --stdin;
+// it exits 1 when nothing is ignored, which git() reports as null. ls-files
+// simply lists the tracked subset.
+const PROBE_NAMES = [...ENV_FILES, ...SECRET_FILES];
+const ignoredSet = new Set();
+const trackedSet = new Set();
+if (isRepo) {
+  const ignoredOut = git(["check-ignore", "-z", "--stdin"], `${PROBE_NAMES.join("\0")}\0`);
+  if (ignoredOut !== null) {
+    for (const name of ignoredOut.split("\0")) if (name) ignoredSet.add(name);
+  }
+  const trackedOut = git(["ls-files", "-z", "--", ...PROBE_NAMES]);
+  if (trackedOut !== null) {
+    for (const name of trackedOut.split("\0")) if (name) trackedSet.add(name);
+  }
+}
+const isIgnored = (name) => ignoredSet.has(name);
+const isTracked = (name) => trackedSet.has(name);
 
 async function plainMeta(path) {
   const info = await statOrNull(path);
@@ -106,13 +125,22 @@ try {
   // not installed locally
 }
 
-let packageManager = "npm";
-for (const [lock, pm] of PM_LOCKS) {
-  if (await statOrNull(join(dir, lock))) {
-    packageManager = pm;
-    break;
+// An explicit `packageManager` field (Corepack) is authoritative; otherwise
+// fall back to the lockfile that is present, then to npm.
+let packageManager = null;
+if (typeof pkg.packageManager === "string" && pkg.packageManager.length > 0) {
+  const declared = pkg.packageManager.split("@")[0];
+  if (declared.length > 0) packageManager = declared;
+}
+if (packageManager === null) {
+  for (const [lock, pm] of PM_LOCKS) {
+    if (await statOrNull(join(dir, lock))) {
+      packageManager = pm;
+      break;
+    }
   }
 }
+if (packageManager === null) packageManager = "npm";
 
 const files = [];
 for (const name of ENV_FILES) {

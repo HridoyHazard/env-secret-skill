@@ -101,7 +101,7 @@ All cryptography, format parsing, and recovery handling stay inside the official
 
 ## Git helper (git.mjs)
 
-`git.mjs` lives beside `SKILL.md`. It is orchestration only and never touches cryptography beyond calling the project-local `parseEncryptedEnv` to validate a `.secret` (header-only check if `env-secret` is not installed).
+`git.mjs` lives beside `SKILL.md`. It is orchestration only and never touches cryptography beyond calling the project-local `parseEncryptedEnv` to validate a `.secret` (header-only check if `env-secret` is not installed). File constants and the atomic `.gitignore` update are shared with `auto.mjs` through `common.mjs`, which lives beside them and must be installed together with the scripts.
 
 ```bash
 node "<skill-dir>/git.mjs" check|commit-push [--message <text>] [--no-push] [--remote <name>] [--allow-stale]
@@ -135,7 +135,7 @@ node "<skill-dir>/auto.mjs" lock|unlock|recover [--overwrite] [--prompt]
 - Arguments are one of `lock`, `unlock`, `recover`, optionally followed by any order of `--overwrite` and `--prompt` (duplicates rejected). Anything else exits 2 with `Error: Usage: node auto.mjs <lock|unlock|recover> [--overwrite] [--prompt]`.
 - Uses only the official programmatic API exports listed above.
 - Writes `.secret`, restored plaintext, and `.env-secret-recovery.json` only through staged temp files in the target directory (`.{24 hex}.env-secret.tmp`, mode `0600`), fsync, then rename. On failure it removes staged temps and exits 1 with `Error: Unable to safely write output file.` Windows mode bits are nominal.
-- `.gitignore` is not staged: `ensureIgnoreLines` appends missing lines with a plain `writeFile` (mode `0644` when creating the file; no fsync or rename). A failure there surfaces the raw filesystem error via `Error: <message>` with exit 1, not `Unable to safely write output file.`
+- `.gitignore` is not staged: `ensureIgnoreLines` (shared with `git.mjs` through `common.mjs`) appends missing lines with the same atomic temp-fsync-rename replace, preserving existing content and the file's mode (`0644` when creating the file). A failure there surfaces the raw filesystem error via `Error: <message>` with exit 1, not `Unable to safely write output file.`
 - Appends only missing exact `.gitignore` lines `.env`, `.env.local`, and `.env-secret-recovery.json` (trimmed line comparison; existing content is preserved; the file is created if absent).
 
 ### Recovery file
@@ -284,3 +284,4 @@ The temp test project and test virtualenv were removed after verification.
 - **Re-keying limits:** `recover` re-encrypts with the current password (`ENV_SECRET_PASSWORD` or the `--prompt` entry) and rotates the recovery file; the old password and old codes stop working for the new `.secret` files, but old copies are unaffected. Changing the encryption password does not revoke secrets already exposed in Git history; rotate the actual credentials.
 - **Offline guessing:** an attacker holding a `.secret` can attempt offline password guesses against Argon2id; use a long, unique password.
 - **Plaintext handling:** plaintext remains on disk after `lock` until the user removes it. The skill and `auto.mjs` never remove it automatically.
+- **Concurrency:** the helpers have no cross-process lock. Run one `auto.mjs` or `git.mjs` invocation at a time per project; concurrent runs could interleave writes or staging.

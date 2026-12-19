@@ -64,6 +64,33 @@ try {
   assert.equal(report.envSecret.installed, false);
   assert.equal(report.checkWouldPass, true);
   assert.ok(report.warnings.length > 0);
+  assert.equal(report.packageManager, "npm", "no lockfile and no packageManager field must default to npm");
+
+  // An explicit packageManager field (Corepack) wins over the npm default.
+  await writeFile(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "selftest", packageManager: "pnpm@9.0.0" }),
+  );
+  const pmRun = spawnSync(process.execPath, [inspectPath], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ENV_SECRET_PASSWORD: "" },
+  });
+  assert.equal(pmRun.status, 0, pmRun.stderr);
+  assert.equal(JSON.parse(pmRun.stdout).packageManager, "pnpm", "packageManager field must be honored");
+
+  // Batched ls-files parsing must distinguish a tracked file from an untracked one.
+  const addTracked = spawnSync("git", ["add", "-f", ".env"], { cwd: dir });
+  assert.equal(addTracked.status, 0, "git add -f .env failed");
+  const trackedRun = spawnSync(process.execPath, [inspectPath], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ENV_SECRET_PASSWORD: "" },
+  });
+  assert.equal(trackedRun.status, 0, trackedRun.stderr);
+  const trackedReport = JSON.parse(trackedRun.stdout);
+  assert.equal(trackedReport.files.find((f) => f.name === ".env").tracked, true, "tracked .env must be reported");
+  assert.equal(trackedReport.files.find((f) => f.name === ".env.local").tracked, false, "untracked .env.local must not be reported as tracked");
 
   process.stdout.write("PASS inspect: no plaintext leak, metadata, variants, gitignore, readiness\n");
 } finally {
