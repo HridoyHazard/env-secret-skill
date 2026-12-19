@@ -241,7 +241,8 @@ async function main() {
   const upstream = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
   const hasUpstream = upstream.code === 0;
   let remote = opts.remote ?? (hasUpstream ? upstream.out.trim().split("/")[0] : remotes.includes("origin") ? "origin" : remotes[0]);
-  if (opts.push && (!remote || !remotes.includes(remote))) {
+  // A missing remote only blocks an actual commit-push; check stays a read-only report.
+  if (apply && opts.push && (!remote || !remotes.includes(remote))) {
     throw new GitError("No Git remote configured. Add one first (git remote add origin <url>) or use --no-push.");
   }
   if (remote && !remotes.includes(remote)) remote = null;
@@ -264,6 +265,19 @@ async function main() {
       `Sensitive files are already tracked by Git:\n${trackedBad
         .map((p) => `  - ${p} (${forbidden(p)})`)
         .join("\n")}\nStop. With your approval run: git rm --cached -- <paths>, then rotate any secret that was committed. History is not rewritten by this helper.`,
+    );
+  }
+
+  // 2b. Secret-looking content already staged by the user: stop before changing anything.
+  const envValues = await collectEnvValues(root);
+  const preStagedFindings = scanDiff(
+    git(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff"]).out,
+    envValues,
+    password,
+  );
+  if (preStagedFindings.length > 0) {
+    throw new GitError(
+      `Secret-looking content in the staged diff:\n${describeFindings(preStagedFindings)}\nUnstage or fix those files yourself and run again.`,
     );
   }
 
@@ -329,10 +343,35 @@ async function main() {
     }
   }
 
+  // Read-only scan of commits not yet on the remote. Used by check and before
+  // every push. Without any remote there is nothing "about to be pushed".
+  const scanOutgoing = () => {
+    if (remotes.length === 0) return;
+    const outgoing = git(["log", "--name-only", "--pretty=format:", "-z", "HEAD", "--not", remoteSpec]);
+    const outgoingBad = [...new Set(lines(outgoing.out).filter((p) => forbidden(p)))];
+    if (outgoingBad.length > 0) {
+      throw new GitError(
+        `Unpushed commits contain sensitive files:\n${outgoingBad.map((p) => `  - ${p} (${forbidden(p)})`).join("\n")}\nNot pushed. History must be fixed by you; this helper never rewrites it.`,
+      );
+    }
+    const history = git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", "HEAD", "--not", remoteSpec]).out;
+    const historyFindings = scanDiff(history, envValues, password);
+    if (historyFindings.length > 0) {
+      throw new GitError(`Unpushed commits contain secret-looking content:\n${describeFindings(historyFindings)}\nNot pushed.`);
+    }
+  };
+
   // 5. Work out what to stage.
   const status = parseStatus(git(["status", "--porcelain=v1", "-z", "--untracked-files=all"]).out);
   const toAdd = [...new Set(status.map((e) => e.path))];
-  const blocked = toAdd.filter((p) => forbidden(p));
+  const blocked = toAdd.filter((p) => {
+    if (!forbidden(p)) return false;
+    // Check mode has not updated .gitignore yet. Plaintext env files the run
+    // would auto-ignore (exact lines plus per-path entries) must not be
+    // reported as a block, or check would fail where commit-push succeeds.
+    if (!apply && (addedIgnore.includes(p.split("/").pop()) || loosePlain.includes(p))) return false;
+    return true;
+  });
   if (blocked.length > 0) {
     throw new GitError(
       `Refusing to stage sensitive files:\n${blocked.map((p) => `  - ${p} (${forbidden(p)})`).join("\n")}\nAdd them to .gitignore.`,
@@ -342,12 +381,13 @@ async function main() {
   if (!apply) {
     for (const p of toAdd.slice(0, 50)) say(`  ${p}`);
     if (toAdd.length > 50) say(`  ... and ${toAdd.length - 50} more`);
+    if (opts.push) scanOutgoing();
     say("Check passed. Nothing was committed or pushed.");
     return;
   }
 
   // 6. Stage explicit paths, then inspect the staged result before committing.
-  const envValues = await collectEnvValues(root);
+  const preStagedSet = new Set(preStaged);
   const unstage = (paths) => {
     for (let i = 0; i < paths.length; i += 100) {
       const chunk = paths.slice(i, i + 100);
@@ -355,10 +395,12 @@ async function main() {
       else git(["rm", "-q", "--cached", "--ignore-unmatch", "--", ...chunk]);
     }
   };
+  // Undo only what this run staged; the user's own staging is left alone.
+  const unstageThisRun = () => unstage(toAdd.filter((p) => !preStagedSet.has(p)));
   for (let i = 0; i < toAdd.length; i += 100) {
     const added = git(["add", "--", ...toAdd.slice(i, i + 100)]);
     if (added.code !== 0) {
-      unstage(toAdd);
+      unstageThisRun();
       throw new GitError(`git add failed:\n${scrub(added.err)}`);
     }
   }
@@ -367,7 +409,7 @@ async function main() {
   const diff = git(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff"]).out;
   const findings = scanDiff(diff, envValues, password);
   if (stagedBad.length > 0 || findings.length > 0) {
-    unstage(toAdd);
+    unstageThisRun();
     const parts = [];
     if (stagedBad.length) parts.push(`Sensitive files in the staged set:\n${stagedBad.map((p) => `  - ${p} (${forbidden(p)})`).join("\n")}`);
     if (findings.length) parts.push(`Secret-looking content in the staged diff:\n${describeFindings(findings)}`);
@@ -381,7 +423,10 @@ async function main() {
   const hasStaged = git(["diff", "--cached", "--quiet"]).code !== 0;
   let message = opts.message ?? autoMessage(stagedNames);
   const messageHits = scanDiff(`+++ b/message\n${message.split("\n").map((l) => `+${l}`).join("\n")}`, envValues, password);
-  if (messageHits.length > 0) throw new GitError("Commit message looks like it contains a secret.");
+  if (messageHits.length > 0) {
+    unstageThisRun();
+    throw new GitError("Commit message looks like it contains a secret.");
+  }
   if (hasStaged) {
     const commit = git(["commit", "-m", message]);
     if (commit.code !== 0) {
@@ -393,24 +438,14 @@ async function main() {
     say("Nothing new to commit.");
   }
 
-  // 8. Check everything about to be pushed, including earlier local commits.
-  const outgoing = git(["log", "--name-only", "--pretty=format:", "-z", "HEAD", "--not", remoteSpec]);
-  const outgoingBad = [...new Set(lines(outgoing.out).filter((p) => forbidden(p)))];
-  if (outgoingBad.length > 0) {
-    throw new GitError(
-      `Unpushed commits contain sensitive files:\n${outgoingBad.map((p) => `  - ${p} (${forbidden(p)})`).join("\n")}\nNot pushed. History must be fixed by you; this helper never rewrites it.`,
-    );
-  }
-  const history = git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", "HEAD", "--not", remoteSpec]).out;
-  const historyFindings = scanDiff(history, envValues, password);
-  if (historyFindings.length > 0) {
-    throw new GitError(`Unpushed commits contain secret-looking content:\n${describeFindings(historyFindings)}\nNot pushed.`);
-  }
-
   if (!opts.push) {
-    say("Push skipped (--no-push).");
+    // The unpushed-history gate is a push gate; it runs when you actually push.
+    say("Push skipped (--no-push). Unpushed history is checked when you push.");
     return;
   }
+
+  // 8. Check everything about to be pushed, including earlier local commits.
+  scanOutgoing();
 
   // 9. Push. Plain push only: no force flags exist in this helper.
   const pushArgs = ["push", ...(hasUpstream ? [] : ["-u"]), remote, branch];

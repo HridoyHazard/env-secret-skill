@@ -73,11 +73,13 @@ async function secretMeta(path) {
 }
 
 let gitignoreLines = [];
+let gitignoreExists = false;
 try {
   gitignoreLines = (await readFile(join(dir, ".gitignore"), "utf8"))
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+  gitignoreExists = true;
 } catch {
   // no .gitignore
 }
@@ -193,7 +195,7 @@ const report = {
   files,
   unsupported,
   gitignore: {
-    exists: gitignoreLines.length > 0,
+    exists: gitignoreExists,
     hasEnv: hasExactIgnore(".env"),
     hasEnvLocal: hasExactIgnore(".env.local"),
     secretsIgnored: files.some((file) => file.secretIgnored),

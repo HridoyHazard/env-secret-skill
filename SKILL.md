@@ -179,7 +179,7 @@ The helper is `git.mjs`, beside this SKILL.md. Run it from anywhere inside the r
    ```bash
    node "<skill-dir>/git.mjs" check
    ```
-   It reports branch and remote, whether plaintext env files, recovery files, or private keys are staged or tracked, `.gitignore` state, whether each `.secret` is a valid env-secret file, and how many files would be staged. It changes nothing. If it exits non-zero, stop, explain the printed reason, and fix only what the user approves.
+   It reports branch and remote, whether plaintext env files, recovery files, or private keys are staged or tracked, `.gitignore` state, whether each `.secret` is a valid env-secret file, and how many files would be staged. It also scans already-staged content and unpushed commits read-only for the same secret patterns, and it does not fail on plaintext env files that `commit-push` would auto-ignore first. It changes nothing. If it exits non-zero, stop, explain the printed reason, and fix only what the user approves.
 2. If it says a plaintext env file has no matching `.secret`, or that the `.secret` may be out of date (the plaintext is newer), stop and run the **encrypt / lock** workflow first (re-locking needs `--overwrite` approval). Use `--allow-stale` only after the user confirms the env values did not change.
 3. Write a one-line imperative commit message from the change list (`git status --short` and `git diff --stat`; never run a content diff on env files). Never include secret values.
 4. Run:
@@ -190,8 +190,8 @@ The helper is `git.mjs`, beside this SKILL.md. Run it from anywhere inside the r
    - appends missing `.gitignore` lines (`.env`, `.env.local`, `.env-secret-recovery.json`, unsupported plaintext variants like `.env.production`) and adds `!.env.secret` / `!.env.local.secret` if a broad pattern such as `.env*` hides the encrypted files;
    - stops if any plaintext env file, recovery file, or private key file is already staged, tracked, or sitting in an unpushed commit;
    - checks each `.secret` is valid, and stops if a plaintext file has no `.secret`;
-   - stages explicit paths only (never `git add .`), then scans the staged diff for private keys, cloud tokens, recovery codes, the current `ENV_SECRET_PASSWORD` value, and any value copied from a local env file. Findings name the file and rule, never the value. On a finding it unstages what it staged and stops;
-   - commits, re-checks everything about to be pushed (including earlier local commits), then runs a plain `git push` (adds `-u` the first time) and confirms the remote-tracking branch matches `HEAD`.
+   - stages explicit paths only (never `git add .`), then scans the staged diff for private keys, cloud tokens, recovery codes, the current `ENV_SECRET_PASSWORD` value, and any value copied from a local env file. Findings name the file and rule, never the value. On a finding it unstages only the paths it staged in that run (your own staging is left alone) and stops. It also scans the commit message the same way before committing, unstaging its paths on a finding;
+   - commits, re-checks everything about to be pushed (including earlier local commits; skipped with `--no-push`), then runs a plain `git push` (adds `-u` the first time) and confirms the remote-tracking branch matches `HEAD`.
 5. Report the commit hash, branch, remote, and number of files. If it stopped, give the exact reason and the fix. Never retry with a force flag, never bypass a stop with `git add -f` or manual commits, and never run `git rm --cached` or history rewrites without explicit approval.
 6. A rejected push (`The remote has commits you do not have`) means someone else pushed. Tell the user to pull or rebase; never force-push.
 

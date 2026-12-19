@@ -250,6 +250,35 @@ try {
   r = run("node", [GIT, "check"], { cwd: work });
   check("git check after unlock is not stale", r.code === 0);
   check("plaintext remains ignored by Git", sh(work, "status", "--porcelain").out.split("\n").every((l) => !/ \.env$| \.env\.local$/.test(l)));
+
+  console.log("git.mjs: check is a faithful read-only predictor");
+  // A locked project with no .gitignore env lines: check must not block on the
+  // plaintext files commit-push would auto-ignore first.
+  const work2 = join(root, "work2");
+  await mkdir(work2, { recursive: true });
+  sh(work2, "init", "-q", "-b", "main");
+  sh(work2, "config", "user.email", "t@example.invalid");
+  sh(work2, "config", "user.name", "T");
+  sh(work2, "remote", "add", "origin", remoteDir);
+  await writeFile(join(work2, "package.json"), '{"name":"t2","private":true}\n');
+  await writeFile(join(work2, ".env"), "K=dummy-check-value-1234567890\n");
+  await writeFile(join(work2, ".env.local"), "L=dummy-local-value-1234567890\n");
+  const fakeSecret = "ENVHIDE:v2\nkdf=argon2id\ncipher=aes-256-gcm\n";
+  await writeFile(join(work2, ".env.secret"), fakeSecret);
+  await writeFile(join(work2, ".env.local.secret"), fakeSecret);
+  const newer = new Date(Date.now() + 5000);
+  await utimes(join(work2, ".env.secret"), newer, newer);
+  await utimes(join(work2, ".env.local.secret"), newer, newer);
+  r = run("node", [GIT, "check"], { cwd: work2 });
+  check("check does not block plaintext it would auto-ignore", r.code === 0 && /Missing from .gitignore/.test(r.out));
+  check("check changes nothing in work2", !(await stat(join(work2, ".gitignore")).catch(() => null)));
+
+  // Secret content the user staged by hand must fail check too, not just commit-push.
+  await writeFile(join(work2, "src-config.js"), `export const key = "AKIA${"Z9Y8X7W6V5U4T3S2"}";\n`);
+  sh(work2, "add", "src-config.js");
+  r = run("node", [GIT, "check"], { cwd: work2 });
+  check("check flags secret content already staged", r.code === 1 && /Secret-looking content in the staged diff/.test(r.err) && /src-config\.js/.test(r.err));
+  check("check error does not echo the key", !r.err.includes("AKIAZ9Y8"));
 } catch (error) {
   console.log(`  FAIL unexpected error: ${error?.message ?? error}`);
   failed += 1;
